@@ -17,7 +17,7 @@ The aim is for this repository to become unnecessary: its parts are being offere
 | --- | --- |
 | Chip | ESP32-S31 (ESP32-S31-Function-CoreBoard-1), High-Speed USB host port |
 | Software | Earlier runs: ESPHome 2026.11.0b4, ESP-IDF 6.1.0, `espressif/usb` 1.4.1. Runs with no format lines (below): ESPHome 2026.11.2, ESP-IDF 6.1.0, `espressif/usb` version not recorded |
-| Devices | Schiit Modi+ (30BE:100C, asynchronous with a feedback endpoint), CUBILUX CA7 (0BDA:4F25), StarTech ICUSBAUDIO7D (0D8C:0102, UAC 1.0, Full-Speed), a UGREEN USB-C audio adapter cable (UAC 1.0, Full-Speed), an iFi headphone DAC and amplifier (UAC 2.0, High-Speed) |
+| Devices | Schiit Modi+ (30BE:100C, asynchronous with a feedback endpoint), CUBILUX CA7 (0BDA:4F25), StarTech ICUSBAUDIO7D (0D8C:0102, UAC 1.0, Full-Speed), a UGREEN USB-C audio adapter cable (UAC 1.0, Full-Speed), an iFi headphone DAC and amplifier (UAC 2.0, High-Speed, with a feedback endpoint) |
 | Playback | CA7: 44.1, 48 and 96 kHz at 16 bits, 48 and 96 kHz at 24 bits (see [Formats tested](#formats-tested)). Modi+: 48 kHz, 16-bit. All five: 48 kHz, 16-bit with no format lines, sent to the iFi in 32-bit slots |
 | Recording | 48 kHz, 16-bit, stereo, from the CA7's line input |
 
@@ -34,21 +34,28 @@ The aim is for this repository to become unnecessary: its parts are being offere
   sent in 32-bit slots. The runs in the bullets above and under [Formats tested](#formats-tested) were made earlier,
   with the format set in the configuration.
 - **The output selector** was built into the firmware and started, and it showed as an entity with the iFi, a DAC
-  with one output, attached; the iFi went on playing. Switching between a device's outputs with the selector
-  while it plays, its choice over a restart, and the text sensor have not been run on hardware yet.
+  with one output, attached; the iFi went on playing. On the board's web server, with a DAC with one output
+  attached, the text sensor showed `interface 1 (speakers)` and the select showed `Automatic`. Switching between a
+  device's outputs with the selector while it plays, and its choice over a restart, have not been run on hardware
+  yet.
 - **Not run on hardware:** the ESP32-P4, Full-Speed ports (ESP32-S2, ESP32-S3), ESP-IDF 5.x, devices behind a hub,
   and the formats listed as untested under [Formats tested](#formats-tested).
   [minimal.yaml](examples/minimal.yaml) compiles for the ESP32-P4 and the ESP32-S3 with ESP-IDF 5.5.6, which is all
-  that is known about them. A device that refuses a rate change, and feedback in any unit but the Modi+'s, have only
-  run in the offline tests. So have recording through a device that needs conversion (the microphone's nearest
-  setting and its conversion), a device that plays mono only, and the ASUS/Realtek card whose descriptor is in the
-  tests. Whether samples narrower than their slot (24 bits in 4 bytes) have played on hardware is not known: they
-  have run in the offline tests, and none of the devices whose descriptors are in the tests has them, but how many
-  bits of its 32-bit slots the iFi uses was not recorded and its descriptor was not captured.
+  that is known about them. A device that refuses a rate change has only run in the offline tests. So have recording
+  through a device that needs conversion (the microphone's nearest setting and its conversion), a device that plays
+  mono only, and the ASUS/Realtek card whose descriptor is in the tests. Whether samples narrower than their slot (24
+  bits in 4 bytes) have played on hardware is not known: they have run in the offline tests, and none of the devices
+  whose descriptors are in the tests has them, but how many bits of its 32-bit slots the iFi uses was not recorded
+  and its descriptor was not captured. Feedback has been read on hardware from two devices, the Modi+ and the iFi
+  (`feedback 47999 to 48000 Hz in 1024 reads, 1 ignored` in the iFi's minute). Which unit the iFi sends it in was
+  not recorded, so whether feedback in any unit but the Modi+'s has run on hardware is not known.
 
-UAC 1.0 devices go through the same code as in the original driver, apart from the size of the playback transfers
-(see [What the components change](#what-the-components-change)); the offline tests compare the two on a UAC 1.0
-speaker, a Beosound A1's descriptor and a webcam microphone.
+Started by its format, a UAC 1.0 device gets the same requests and packets from the driver copy as from the original
+driver; the offline tests compare the two on a UAC 1.0 speaker, a Beosound A1's descriptor and a webcam microphone.
+In the copy its playback transfers are sized for the stream, and settings the copy cannot stream are skipped (see
+[What the components change](#what-the-components-change)). The components start each stream by naming its
+setting, which the original cannot do, and their choice can differ from the original's format match: of the
+StarTech's two stereo 16-bit settings with 48 kHz, they take setting 2, the original setting 5.
 
 ## Use
 
@@ -296,6 +303,12 @@ these changes:
   nominal rate.
 - `uac_host_device_get_tx_progress()`: what playback has really taken from the buffer, and what the next transfer
   needs.
+- The caller can name the alternate setting to stream (`alt_setting` in `uac_host_stream_config_t`), and the driver
+  reports the type of the terminal an interface is wired to (`terminal_type` in `uac_host_dev_info_t`), such as
+  headphones or speakers. The original only matches a setting by channels, bit resolution and rate.
+- A setting that cannot be streamed (for example an encoded format, a format type other than I, no data endpoint, a
+  descriptor too short for its fields) is skipped with a warning, and a broken descriptor is rejected or skipped
+  instead of stopping the board or being read past.
 - Playback transfers are sized for the stream, not for the endpoint's largest packet. A DAC whose endpoint allows
   large packets (the Modi+: 512 bytes for packets of about 24) took about 74 KB of internal memory for six transfers
   and could fail to start; now it takes under 5 KB. Recording transfers keep the endpoint's packet size.
@@ -309,8 +322,8 @@ these changes:
   `sdkconfig_options` is left alone. On Full-Speed chips ESPHome's `usb_host` already sizes the FIFO for the audio
   streams.
 
-Recording goes through the original driver's receive path. What is new for it is the descriptor parsing and the
-sample rate request above.
+Recording goes through the original driver's receive path. What is new for it is the descriptor parsing, the named
+setting and the sample rate request above.
 
 **`usb_audio`** is ESPHome 2026.11.0b4's component with a changed hub, speaker and microphone, and the `select` and
 `text_sensor` described under [Use](#use). The hub chooses the output and its setting. The speaker:
