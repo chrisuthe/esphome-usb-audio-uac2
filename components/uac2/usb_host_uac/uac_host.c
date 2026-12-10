@@ -217,6 +217,7 @@ typedef struct uac_interface {
     uint8_t xfer_num;                          /*!< Number of transfers */
     uint8_t packet_num;                        /*!< packets per transfer */
     uint32_t packet_size;                      /*!< floor bytes per isochronous packet (frames_floor × frame_size) */
+    uint32_t packet_size_max;                  /*!< bytes of the largest playback packet, what each one is allocated for */
     uint32_t packet_frame_size;                /*!< bytes per audio frame (channels × subframe_size) */
     uint32_t packets_per_sec;                  /*!< isochronous packets per second: 1000, or up to 8000 on a High-Speed endpoint */
     uint32_t packet_size_frac;                 /*!< remainder in frames/second when dividing sample_rate by packets_per_sec */
@@ -1591,15 +1592,16 @@ static esp_err_t uac_host_interface_claim_and_prepare_transfer(uac_iface_t *ifac
 
     UAC_RETURN_ON_ERROR(usb_host_interface_claim(s_uac_driver->client_handle, iface->parent->dev_hdl, iface->dev_info.iface_num,
                                                  iface->cur_alt + 1), "Unable to claim Interface");
-    // alloc a list of usb transfer
-    uint32_t packet_size = iface->iface_alt[iface->cur_alt].ep_mps;
+    // alloc a list of usb transfer. A playback packet is as large as the stream needs; a recording one takes the
+    // endpoint's size, as the host controller requires for IN.
+    uint32_t packet_size = iface->dev_info.type == UAC_STREAM_TX ? iface->packet_size_max : iface->iface_alt[iface->cur_alt].ep_mps;
     iface->xfer_list = calloc(iface->xfer_num, sizeof(usb_transfer_t *));
     UAC_GOTO_ON_FALSE(iface->xfer_list, ESP_ERR_NO_MEM, "Unable to allocate transfer list");
     iface->free_xfer_list = calloc(iface->xfer_num, sizeof(usb_transfer_t *));
     UAC_GOTO_ON_FALSE(iface->free_xfer_list, ESP_ERR_NO_MEM, "Unable to allocate free transfer list");
     for (int i = 0; i < iface->xfer_num; i++) {
         UAC_GOTO_ON_ERROR(usb_host_transfer_alloc(packet_size * iface->packet_num, iface->packet_num, &iface->free_xfer_list[i]),
-                          "Unable to allocate transfer buffer for EP IN");
+                          "Unable to allocate transfer buffer");
     }
     // UAC 2.0 asynchronous stream: one packet at a time is read from the feedback endpoint
     const uac_iface_alt_t *iface_alt = &iface->iface_alt[iface->cur_alt];
@@ -1835,12 +1837,11 @@ static uint32_t _uac_next_tx_packet_bytes(uac_iface_t *iface, uint32_t fb_frames
     uint32_t psize;
     if (fb_frames_q16) {
         // UAC 2.0 asynchronous device: send the whole frames its feedback asks for and carry the fraction over
-        const uint32_t ep_mps = iface->iface_alt[iface->cur_alt].ep_mps;
         iface->fb_accum_q16 += fb_frames_q16;
         psize = (iface->fb_accum_q16 >> 16) * iface->packet_frame_size;
         iface->fb_accum_q16 &= 0xFFFF;
-        if (psize > ep_mps) {
-            psize = ep_mps - ep_mps % iface->packet_frame_size;
+        if (psize > iface->packet_size_max) {
+            psize = iface->packet_size_max;
         }
     } else {
         iface->packet_frac_accum += iface->packet_size_frac;
@@ -3357,6 +3358,15 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
     }
     UAC_GOTO_ON_FALSE((iface->packet_size + (iface->packet_size_frac ? frame_size : 0)) <= iface->iface_alt[iface->cur_alt].ep_mps,
                       ESP_ERR_INVALID_SIZE, "Calculated packet size exceeds endpoint max packet size");
+    // The largest playback packet: one frame over the nominal size, or with feedback the most whole frames a value
+    // stream_fb_xfer_done() takes can carry, within the endpoint's max packet size
+    const uac_iface_alt_t *iface_alt = &iface->iface_alt[iface->cur_alt];
+    uint64_t max_frames = sample_rate / iface->packets_per_sec + (iface->packet_size_frac ? 1 : 0);
+    if (iface_alt->fb_ep_addr && iface_alt->fb_interval >= 1 && iface_alt->fb_interval <= UAC2_FB_INTERVAL_MAX) {
+        const uint32_t nominal_q16 = (uint32_t)(((uint64_t)sample_rate << 16) / iface->packets_per_sec);
+        max_frames = MAX(max_frames, ((uint64_t)nominal_q16 + nominal_q16 / 8 - 1 + 0xFFFF) >> 16);
+    }
+    iface->packet_size_max = (uint32_t)MIN(max_frames, iface_alt->ep_mps / frame_size) * frame_size;
 
     // Claim Interface and prepare transfer
     UAC_GOTO_ON_ERROR(uac_host_interface_claim_and_prepare_transfer(iface), "Unable to claim Interface");

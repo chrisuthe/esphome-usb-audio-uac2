@@ -219,6 +219,11 @@ int main(int argc, char **argv)
             fail("transfer %d has %d packets and %d bytes on endpoint 0x%02X; %d packets of %d bytes on 0x%02X were expected", i,
                  xfer->num_isoc_packets, xfer->num_bytes, xfer->bEndpointAddress, packets, alt->ep_mps, alt->ep_addr);
         }
+        // Recording packets keep the endpoint's size, as the host controller requires for IN
+        if (xfer->data_buffer_size != (size_t)packets * alt->ep_mps) {
+            fail("transfer %d is allocated with %zu bytes, %d packets of %d bytes were expected", i, xfer->data_buffer_size,
+                 packets, alt->ep_mps);
+        }
         for (int j = 0; j < packets; j++) {
             if (xfer->isoc_packet_desc[j].num_bytes != alt->ep_mps) {
                 fail("packet %d of transfer %d asks for %d bytes, the endpoint's packets hold %d", j, i,
@@ -226,6 +231,7 @@ int main(int argc, char **argv)
             }
         }
     }
+    printf("  transfers: %d of %d packets, %zu bytes each\n", g_in_flight_num, packets, g_in_flight[0]->data_buffer_size);
 #ifdef PATCHED
     // The stubbed clock keeps 0 until the driver sets a rate, and runs at its power-on rate until then
     const uint32_t clock_hz = g_dev_clock_hz[alt->clock_id] ? g_dev_clock_hz[alt->clock_id] : DEV_CLOCK_POWER_ON_HZ;

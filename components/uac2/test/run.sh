@@ -30,7 +30,7 @@ build() { # NAME SOURCE DRIVER_DIR [-DPATCHED]
 }
 replay() { # NAME ARGS...
   name=$1; shift
-  /tmp/parse_new "$@" > "/tmp/$name.txt"
+  /tmp/parse_new "$@" > "/tmp/$name.txt" || { status=$?; tail -3 "/tmp/$name.txt"; echo "FAIL: $name stops (exit $status)"; exit 1; }
   if [ -n "$RECORD" ]; then mkdir -p expected; cp "/tmp/$name.txt" "expected/$name.txt"; fi
   diff "expected/$name.txt" "/tmp/$name.txt" > /dev/null || { echo "FAIL: $name differs from expected/$name.txt"; exit 1; }
   echo "ok: $name"
@@ -234,6 +234,23 @@ progress "feedback none, wrapped no, capture interfaces refused 2" descriptors/0
 progress "wrapped yes" descriptors/0bda_4f25.bin high 44100 16 2 progress wrap
 progress "feedback none" @uac1 full 44100 16 2 progress
 
+# Each playback transfer is allocated for the stream's largest packet, not for the endpoint's
+alloc() { # BYTES ARGS...
+  bytes=$1; shift
+  capture /tmp/alloc.txt /tmp/stream_new "$@"
+  expect /tmp/alloc.txt ", $bytes bytes each"
+  echo "ok: transfer buffer $* ($(grep 'transfers:' /tmp/alloc.txt | sed 's/^ *transfers: //'))"
+}
+alloc 672 descriptors/30be_100c.bin high 48000 16 2 alloc
+alloc 672 descriptors/30be_100c.bin high 44100 16 2 alloc
+alloc 648 descriptors/30be_100c.bin full 48000 16 2 alloc
+alloc 576 descriptors/0d8c_0102.bin full 48000 16 2 alloc 2
+alloc 540 descriptors/0d8c_0102.bin full 44100 16 2 alloc 2
+# The largest feedback value the driver takes: what it asks for goes out, in packets of at most 7 frames
+capture /tmp/limit.txt /tmp/stream_new descriptors/30be_100c.bin high 48000 16 2 limit
+expect /tmp/limit.txt "largest packet 28 bytes" "PASS"
+echo "ok: feedback at its limit ($(grep 'limit:' /tmp/limit.txt | sed 's/^ *limit: //'))"
+
 # A UAC 2.0 stream start: read the clock, change its rate only when it differs, wait until the device calls it valid
 capture /tmp/clock.txt /tmp/stream_new descriptors/30be_100c.bin high 48000 16 2 clock
 expect /tmp/clock.txt "PASS"
@@ -278,6 +295,9 @@ for rate in 44100 48000; do
   expect /tmp/ca7_capture_$rate.txt "PASS"
   echo "ok: CA7 capture at High Speed, $rate Hz ($(grep 'capture:' /tmp/ca7_capture_$rate.txt | sed 's/^ *capture: //'))"
 done
+# Recording transfers keep the endpoint's packet size: 24 packets of 28 bytes
+expect /tmp/ca7_capture_48000.txt "transfers: 6 of 24 packets, 672 bytes each"
+echo "ok: CA7 capture transfers allocated for the endpoint's packets"
 
 # The choice of output and alternate setting, on hand-written settings and on saved descriptors
 gcc $FLAGS -DPATCHED -I../usb_host_uac -c choice_desc.c -o /tmp/choice_desc.o 2> /tmp/choice_desc.warn \
