@@ -68,6 +68,16 @@ grep -v -e "UAC version" -e "clock 0, feedback" -e "terminal type" /tmp/webcam_f
   || { echo "FAIL: the webcam (UAC 1.0) differs between the original and the driver copy"; exit 1; }
 echo "ok: webcam identical to the original driver"
 
+# The A1 descriptor with its AudioControl terminal descriptors reordered so the microphone's input terminal comes last,
+# and wTotalLength cut to 0x45 so that terminal keeps 5 of its 12 bytes inside the block. Under AddressSanitizer
+# the driver copy must not read the rest.
+build parse_asan test_parse.c ../usb_host_uac "-DPATCHED -fsanitize=address -g"
+ASAN_OPTIONS=detect_leaks=0 /tmp/parse_asan descriptors/0cd4_102e_terminal_cut.bin full > /tmp/terminal_cut.txt 2> /tmp/terminal_cut.err \
+  || { echo "FAIL: a terminal cut off by the AudioControl length is read past the block"; head -20 /tmp/terminal_cut.err; exit 1; }
+[ "$(terminal_types terminal_cut)" = "0x0000 0x0301" ] \
+  || { echo "FAIL: a terminal cut off by the AudioControl length reports '$(terminal_types terminal_cut)'"; exit 1; }
+echo "ok: a terminal cut off by the AudioControl length is not read"
+
 # A Feature Unit that claims controls of 0 bytes must be skipped, not divided by. The input is the webcam's
 # descriptor with that one byte changed.
 /tmp/parse_new descriptors/046d_085b_fu_control_size_0.bin full > /tmp/fu_zero.txt 2>&1 \

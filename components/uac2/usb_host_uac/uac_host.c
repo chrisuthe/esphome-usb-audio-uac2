@@ -833,10 +833,13 @@ static uint16_t _uac_terminal_type(const uint8_t *header_desc, uint8_t terminal_
     int offset = 0;
     const uac_desc_header_t *desc = (const uac_desc_header_t *)header_desc;
     while (desc) {
-        if (desc->bDescriptorSubtype == UAC_AC_INPUT_TERMINAL || desc->bDescriptorSubtype == UAC_AC_OUTPUT_TERMINAL) {
+        // A terminal is read only if it lies inside the block
+        const size_t remaining = total_length - offset;
+        if (remaining >= 6 && desc->bLength >= 6 && desc->bLength <= remaining &&
+                (desc->bDescriptorSubtype == UAC_AC_INPUT_TERMINAL || desc->bDescriptorSubtype == UAC_AC_OUTPUT_TERMINAL)) {
             // bTerminalID and wTerminalType are at the same offsets in both, in UAC 1.0 and 2.0
             const uac_ac_input_terminal_desc_t *terminal = (const uac_ac_input_terminal_desc_t *)desc;
-            if (terminal->bLength >= 6 && terminal->bTerminalID == terminal_id) {
+            if (terminal->bTerminalID == terminal_id) {
                 return terminal->wTerminalType;
             }
         }
