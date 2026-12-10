@@ -67,6 +67,21 @@ static void test_alts() {
   alt_case("alt: 8-bit not for 16", {alt(2, 1, 8)}, 48000, 16, 2, 0);
   alt_case("alt: 8-bit for 8", {alt(2, 1, 8)}, 48000, 8, 2, 1);
   alt_case("alt: 8-bit wish, 16-bit device", {s16}, 48000, 8, 2, 0);
+
+  const auto none = alt(0, 0, 0);
+  std::vector<uac_host_dev_alt_param_t> many(32, none);
+  many[31] = s16;
+  alt_case("alt: setting 32 is never chosen", many, 48000, 16, 2, 0);
+  many[30] = alt(2, 4, 24);
+  many[31] = s16;
+  alt_case("alt: a lower setting wins over a better setting 32", many, 48000, 16, 2, 31);
+  many[30] = none;
+  many[29] = s16;
+  alt_case("alt: setting 30 chosen", many, 48000, 16, 2, 30);
+  many[29] = none;
+  many[30] = s16;
+  alt_case("alt: setting 31 can be chosen", many, 48000, 16, 2, 31);
+  alt_case("alt: setting 31 can be dropped", many, 48000, 16, 2, 0, 1u << 31);
 }
 
 static void test_output() {
@@ -218,6 +233,10 @@ static void test_offers() {
   check("offers: a1 bit count", o.bits_count, 0);
   check("offers: a1 rate count", o.rate_count, 1);
   check("offers: a1 rate", o.rates[0], 44100);
+  std::vector<uac_host_dev_alt_param_t> many(32, alt(0, 0, 0));
+  many[31] = alt(2, 3, 24, {96000});
+  o = other_offers(many.data(), many.size(), 48000, 16);
+  check("offers: ignores setting 32", o.bits_count + o.rate_count, 0);
 }
 
 int main() {

@@ -42,15 +42,17 @@ inline bool alt_offers_rate(const uac_host_dev_alt_param_t &alt, uint32_t sample
 }
 
 /// The setting nearest to the wanted format, numbered from 1; 0 when none qualifies. Bit n of `dropped` excludes
-/// setting n.
+/// setting n. Settings numbered 32 or more are not considered, as `dropped` cannot name them.
 inline uint8_t choose_alt(const uac_host_dev_alt_param_t *alts, uint8_t count, uint32_t sample_rate, uint8_t bits,
                           uint8_t channels, uint32_t dropped) {
+  if (count > 31)
+    count = 31;
   uint8_t best = 0;
   uint32_t best_rank = 0;
   for (uint8_t i = 0; i < count; i++) {
     const uint8_t number = i + 1;
     const uac_host_dev_alt_param_t &alt = alts[i];
-    if (number < 32 && (dropped >> number) & 1)
+    if ((dropped >> number) & 1)
       continue;
     if (alt.channels != 1 && alt.channels != 2)
       continue;
@@ -119,7 +121,10 @@ struct Offers {
 
 /// Sample sizes of 16, 24 and 32 bits above `bits`, and rates from 8000 to 96000 other than `sample_rate`, that
 /// settings with 1 or 2 channels offer; ascending, no repeats. A rate range counts for 44100, 48000, 88200, 96000.
+/// Settings numbered 32 or more are not considered.
 inline Offers other_offers(const uac_host_dev_alt_param_t *alts, uint8_t count, uint32_t sample_rate, uint8_t bits) {
+  if (count > 31)
+    count = 31;
   Offers offers{};
   auto add_rate = [&](uint32_t rate) {
     if (rate < 8000 || rate > 96000 || rate == sample_rate)
