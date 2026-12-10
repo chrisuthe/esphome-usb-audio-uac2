@@ -47,10 +47,24 @@ replay modi_high_48000 descriptors/30be_100c.bin high 48000 16 2
 replay modi_full_48000 descriptors/30be_100c.bin full 48000 16 2
 replay realtek_high_48000 descriptors/0b05_1b9b.bin high 48000 16 2
 replay webcam_full descriptors/046d_085b.bin full
+replay a1_full descriptors/0cd4_102e.bin full
+
+# The terminal type each interface is wired to, read from the descriptors by hand
+terminal_types() { grep "terminal type" "/tmp/$1.txt" | sed 's/.*terminal type //' | paste -sd' '; }
+check_terminal_types() { # NAME EXPECTED...
+  name=$1; shift
+  [ "$(terminal_types "$name")" = "$*" ] || { echo "FAIL: $name terminal types are '$(terminal_types "$name")', not '$*'"; exit 1; }
+}
+check_terminal_types ca7_high_48000 0x0603 0x0201 0x0301 0x0302
+check_terminal_types modi_high_48000 0x0301
+check_terminal_types realtek_high_48000 0x0601 0x0603 0x0201 0x0301 0x0302 0x0605
+check_terminal_types webcam_full 0x0201
+check_terminal_types a1_full 0x0203 0x0301
+echo "ok: terminal types"
 
 # A UAC 1.0 device must come out of the driver copy exactly as it does out of the original
 /tmp/parse_orig descriptors/046d_085b.bin full > /tmp/webcam_orig.txt
-grep -v -e "UAC version" -e "clock 0, feedback" /tmp/webcam_full.txt | diff /tmp/webcam_orig.txt - > /dev/null \
+grep -v -e "UAC version" -e "clock 0, feedback" -e "terminal type" /tmp/webcam_full.txt | diff /tmp/webcam_orig.txt - > /dev/null \
   || { echo "FAIL: the webcam (UAC 1.0) differs between the original and the driver copy"; exit 1; }
 echo "ok: webcam identical to the original driver"
 

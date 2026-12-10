@@ -126,6 +126,7 @@ typedef struct {
     wchar_t iManufacturer[UAC_STR_DESC_MAX_LENGTH];     /*!< Manufacturer string */
     wchar_t iProduct[UAC_STR_DESC_MAX_LENGTH];          /*!< Product string */
     wchar_t iSerialNumber[UAC_STR_DESC_MAX_LENGTH];     /*!< Serial Number string */
+    uint16_t terminal_type;                             /*!< wTerminalType of the far terminal, 0 if unknown */
 } uac_host_dev_info_t;
 
 /**

@@ -823,6 +823,49 @@ static uac_ac_feature_unit_desc_t *_uac_host_device_find_feature_unit(const uint
 }
 
 /**
+ * @brief Find the wTerminalType of a terminal
+ *
+ * @return Terminal type, 0 if terminal_id is not a terminal
+ */
+static uint16_t _uac_terminal_type(const uint8_t *header_desc, uint8_t terminal_id)
+{
+    const size_t total_length = _uac_ac_total_length(header_desc);
+    int offset = 0;
+    const uac_desc_header_t *desc = (const uac_desc_header_t *)header_desc;
+    while (desc) {
+        if (desc->bDescriptorSubtype == UAC_AC_INPUT_TERMINAL || desc->bDescriptorSubtype == UAC_AC_OUTPUT_TERMINAL) {
+            // bTerminalID and wTerminalType are at the same offsets in both, in UAC 1.0 and 2.0
+            const uac_ac_input_terminal_desc_t *terminal = (const uac_ac_input_terminal_desc_t *)desc;
+            if (terminal->bLength >= 6 && terminal->bTerminalID == terminal_id) {
+                return terminal->wTerminalType;
+            }
+        }
+        desc = (const uac_desc_header_t *)GET_NEXT_DESC(desc, total_length, offset);
+    }
+    return 0;
+}
+
+/**
+ * @brief Follow the path from a terminal to the terminal at its far end
+ *
+ * @return wTerminalType of the far terminal, 0 if the path cannot be followed
+ */
+static uint16_t _uac_far_terminal_type(const uint8_t *header_desc, uint8_t terminal_id, bool playback)
+{
+    uint8_t *feature_desc;
+    uint8_t id = header_desc ? terminal_id : 0;
+    for (int step = 0; step < 16 && id != 0; step++) {
+        id = playback ? _uac_next_linked_uint_id(header_desc, id, &feature_desc) :
+             _uac_last_linked_uint_id(header_desc, id, &feature_desc);
+        const uint16_t type = id ? _uac_terminal_type(header_desc, id) : 0;
+        if (type) {
+            return type;
+        }
+    }
+    return 0;
+}
+
+/**
  * @brief UAC 2.0: find the clock source that drives a terminal
  *
  * @param[in] ac_desc      Class-specific AudioControl descriptors, starting with the header
@@ -1184,6 +1227,14 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
             }
             ESP_LOGD(TAG, "UAC 2.0 Interface %d->%d, clock %d, feedback endpoint 0x%02X", iface_desc->bInterfaceNumber, iface_alt->alt_idx,
                      iface_alt->clock_id, iface_alt->fb_ep_addr);
+        }
+    }
+    for (int i = 0; i < iface_alt_idx; i++) {
+        if (uac_iface->iface_alt[i].connected_terminal) {
+            uac_iface->dev_info.terminal_type = _uac_far_terminal_type((const uint8_t *)uac_device->cs_ac_desc,
+                                                                       uac_iface->iface_alt[i].connected_terminal,
+                                                                       uac_iface->dev_info.type == UAC_STREAM_TX);
+            break;
         }
     }
     uac_iface->state = UAC_INTERFACE_STATE_NOT_INITIALIZED;

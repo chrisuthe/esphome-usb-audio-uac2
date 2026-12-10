@@ -18,6 +18,9 @@ static void print_interface(const uac_iface_t *iface)
 {
     printf("  interface %d: %s, %d alternate setting(s)\n", iface->dev_info.iface_num,
            iface->dev_info.type == UAC_STREAM_TX ? "speaker" : "microphone", iface->dev_info.iface_alt_num);
+#ifdef PATCHED
+    printf("           terminal type 0x%04X\n", iface->dev_info.terminal_type);
+#endif
     for (int i = 0; i < iface->dev_info.iface_alt_num; i++) {
         const uac_iface_alt_t *alt = &iface->iface_alt[i];
         const uac_host_dev_alt_param_t *param = &alt->dev_alt_param;
