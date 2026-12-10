@@ -53,15 +53,26 @@ static uint32_t g_dev_clock_hz[256];
 static int g_dev_clock_settle_reads;
 static int g_dev_clock_unsettled;
 // One mark per clock or interface request, for tests of their order: G read rate, S set rate, v validity read that
-// says "not valid", V one that says "valid", I0/I1/... SET_INTERFACE with that alternate setting, x one the device
-// stalled
+// says "not valid", V one that says "valid", I0/I1/... SET_INTERFACE with that alternate setting; g, s and x are a
+// rate read, a rate set and a SET_INTERFACE that the device stalled
 static char g_requests[512];
 // How many SET_INTERFACE requests for a streaming alternate setting the device still stalls
 static int g_stall_set_interface;
+// How many reads and how many sets of a clock source's rate the device still stalls
+static int g_stall_get_rate, g_stall_set_rate;
 
 static void note_request(const char *mark)
 {
     strncat(g_requests, mark, sizeof(g_requests) - strlen(g_requests) - 1);
+}
+
+// The device refuses a control request
+static esp_err_t stall_request(usb_transfer_t *transfer, const char *mark)
+{
+    note_request(mark);
+    transfer->status = USB_TRANSFER_STATUS_STALL;
+    transfer->callback(transfer);
+    return ESP_OK;
 }
 
 // Answers the class requests the way a UAC 2.0 device with 6 sample rates and a -60..0 dB volume would
@@ -89,6 +100,11 @@ esp_err_t usb_host_transfer_submit_control(usb_host_client_handle_t client_hdl, 
             memcpy(data, answer, reply);
         } else if (setup->bmRequestType == 0xA1 && setup->bRequest == 0x01 && (setup->wValue >> 8) == 0x01 && setup->wLength == 4) {
             // Current rate of a clock source
+            if (g_stall_get_rate > 0) {
+                g_stall_get_rate--;
+                printf(" -> stalled\n");
+                return stall_request(transfer, "g");
+            }
             const uint32_t hz = g_dev_clock_hz[setup->wIndex >> 8];
             put_le32(data, hz ? hz : DEV_CLOCK_POWER_ON_HZ);
             reply = 4;
@@ -114,6 +130,10 @@ esp_err_t usb_host_transfer_submit_control(usb_host_client_handle_t client_hdl, 
         }
         printf("\n");
         if (setup->bmRequestType == 0x21 && setup->bRequest == 0x01 && (setup->wValue >> 8) == 0x01 && setup->wLength == 4) {
+            if (g_stall_set_rate > 0) {
+                g_stall_set_rate--;
+                return stall_request(transfer, "s");
+            }
             // A new rate for a clock source, which then takes a moment to become valid again
             g_dev_clock_hz[setup->wIndex >> 8] = data[0] | data[1] << 8 | data[2] << 16 | (uint32_t)data[3] << 24;
             g_dev_clock_unsettled = g_dev_clock_settle_reads;
@@ -121,10 +141,7 @@ esp_err_t usb_host_transfer_submit_control(usb_host_client_handle_t client_hdl, 
         } else if (setup->bmRequestType == 0x01 && setup->bRequest == 0x0B) {
             if (setup->wValue != 0 && g_stall_set_interface > 0) {
                 g_stall_set_interface--;
-                note_request("x");
-                transfer->status = USB_TRANSFER_STATUS_STALL;
-                transfer->callback(transfer);
-                return ESP_OK;
+                return stall_request(transfer, "x");
             }
             const char mark[3] = {'I', (char)('0' + setup->wValue % 10), 0};
             note_request(mark);

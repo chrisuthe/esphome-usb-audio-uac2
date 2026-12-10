@@ -1,6 +1,6 @@
 // Plays through the UAC host driver the way ESPHome's speaker does: writes into the driver's buffer and completes the
 // transfers it submits, with the USB host library and FreeRTOS replaced by stubs.
-// Usage: test_stream DESCRIPTOR.bin|@uac1 full|high RATE BITS CHANNELS sizes|progress|clock|skips [wrap|novalid]
+// Usage: test_stream DESCRIPTOR.bin|@uac1 full|high RATE BITS CHANNELS sizes|progress|clock|skips|feedback [wrap|novalid]
 //   sizes     prints how many packets of each size the driver sent, for comparing two builds of the driver
 //   progress  (driver copy only) checks the totals of uac_host_device_get_tx_progress() against what the driver
 //             really took, while the writer starves now and then and the device's feedback moves;
@@ -9,6 +9,8 @@
 //             novalid takes the validity control away from the device's clock sources
 //   skips     (driver copy only) completes some transfers with packets the host controller skipped; the driver
 //             must say where in the transfer each run of them sat
+//   feedback  (driver copy only) checks that the driver takes a device's feedback in each of the units devices
+//             report it in, and that a second without one usable value shows in its report
 // @uac1 is the hand-built UAC 1.0 speaker in uac1_speaker_desc.h.
 // Built once against the original driver and once (-DPATCHED) against the UAC 2.0 copy.
 
@@ -231,20 +233,29 @@ static void run_sizes(void)
 }
 
 #ifdef PATCHED
+// Completes the feedback transfer with `value` in `bytes` bytes
+static void send_feedback_value(uint32_t value, int bytes)
+{
+    usb_transfer_t *fb_xfer = g_fb_xfer;
+    put_le32(fb_xfer->data_buffer, value);
+    if (bytes == 3) {
+        // What lies behind the device's 3 bytes is not part of the value
+        fb_xfer->data_buffer[3] = 0xA5;
+    }
+    fb_xfer->status = USB_TRANSFER_STATUS_COMPLETED;
+    fb_xfer->isoc_packet_desc[0].status = USB_TRANSFER_STATUS_COMPLETED;
+    fb_xfer->isoc_packet_desc[0].actual_num_bytes = bytes;
+    g_expected_valid = false;
+    fb_xfer->callback(fb_xfer);
+}
+
 // Completes the feedback transfer with a rate that is `factor` times the nominal one
 static void send_feedback(double factor)
 {
-    usb_transfer_t *fb_xfer = g_fb_xfer;
     const bool high_speed = g_speed == USB_SPEED_HIGH;
     // 16.16 frames per microframe in 4 bytes on High-Speed, 10.14 frames per frame in 3 bytes on Full-Speed
     const double rate = factor * g_rate;
-    const uint32_t value = high_speed ? (uint32_t)(rate / 8000 * 65536) : (uint32_t)(rate / 1000 * 16384);
-    put_le32(fb_xfer->data_buffer, value);
-    fb_xfer->status = USB_TRANSFER_STATUS_COMPLETED;
-    fb_xfer->isoc_packet_desc[0].status = USB_TRANSFER_STATUS_COMPLETED;
-    fb_xfer->isoc_packet_desc[0].actual_num_bytes = high_speed ? 4 : 3;
-    g_expected_valid = false;
-    fb_xfer->callback(fb_xfer);
+    send_feedback_value(high_speed ? (uint32_t)(rate / 8000 * 65536) : (uint32_t)(rate / 1000 * 16384), high_speed ? 4 : 3);
 }
 
 // One transfer time: the device's feedback may move, the writer fills the buffer unless it starves, one transfer completes
@@ -375,9 +386,19 @@ static void expect_requests(const char *when, const char *expected)
     g_requests[0] = 0;
 }
 
+static void suspend_stream(void)
+{
+    if (uac_host_device_suspend(g_iface) != ESP_OK) {
+        fail("the stream did not suspend");
+    }
+    // The suspend took back the transfers that were in flight
+    g_in_flight_num = 0;
+}
+
 static void restart_stream(void)
 {
-    if (uac_host_device_suspend(g_iface) != ESP_OK || uac_host_device_resume(g_iface) != ESP_OK) {
+    suspend_stream();
+    if (uac_host_device_resume(g_iface) != ESP_OK) {
         fail("the stream did not restart");
     }
 }
@@ -388,6 +409,7 @@ static void restart_stream(void)
 //   silent, and every stream after a suspend, which sends one, played (hardware, 2026-11-13).
 // - The clock's rate is read first and set only when it differs, and after a change the driver waits until the device
 //   calls the clock valid.
+// - A stream must not start on a clock the driver knows to run at another rate: it would play at the wrong speed.
 static void run_clock(bool has_validity)
 {
     // main() started the stream at a rate the device was not running at, with a clock that needs 3 reads to settle
@@ -403,6 +425,37 @@ static void run_clock(bool has_validity)
     restart_stream();
     expect_requests("restart with one SET_INTERFACE stalled", "I0I0GxI1");
 
+    // A device that stalls the rate change once: the driver asks again, and the clock ends at the stream's rate
+    const uint8_t clock_id = g_iface->iface_alt[g_iface->cur_alt].clock_id;
+    g_dev_clock_hz[clock_id] = DEV_CLOCK_POWER_ON_HZ;
+    g_stall_set_rate = 1;
+    restart_stream();
+    expect_requests("restart with one rate change stalled", has_validity ? "I0I0GsSvvvVI1" : "I0I0GsSI1");
+
+    // A device whose clock runs at another rate and that refuses every change: the stream does not start
+    g_dev_clock_hz[clock_id] = DEV_CLOCK_POWER_ON_HZ;
+    g_stall_set_rate = 1000;
+    suspend_stream();
+    if (uac_host_device_resume(g_iface) == ESP_OK) {
+        fail("the stream started with its clock at %d Hz", DEV_CLOCK_POWER_ON_HZ);
+    }
+    expect_requests("restart with every rate change stalled", "I0I0Gsss");
+
+    // Once the device takes the rate, the same stream starts
+    g_stall_set_rate = 0;
+    if (uac_host_device_resume(g_iface) != ESP_OK) {
+        fail("the stream did not start once the device took the rate");
+    }
+    expect_requests("start once the device takes the rate", has_validity ? "I0GSvvvVI1" : "I0GSI1");
+
+    // A device that answers neither the read of its rate nor the change, as one with a fixed clock may: nothing says
+    // its rate is wrong, so the stream starts
+    g_stall_get_rate = 1;
+    g_stall_set_rate = 1000;
+    restart_stream();
+    expect_requests("restart with the rate neither read nor changed", "I0I0gsssI1");
+    g_stall_set_rate = 0;
+
     // The device is back at another rate and its clock never settles: the stream still starts, after a bounded wait
     g_dev_clock_hz[g_iface->iface_alt[g_iface->cur_alt].clock_id] = DEV_CLOCK_POWER_ON_HZ;
     g_dev_clock_settle_reads = 1000000;
@@ -413,6 +466,77 @@ static void run_clock(bool has_validity)
     }
     strcat(expected, "I1");
     expect_requests("a clock that never settles", expected);
+    printf("PASS\n");
+}
+
+// The units devices report their rate in. The USB specification has 10.14 frames per 1 ms frame in 3 bytes at Full
+// Speed and 16.16 frames per microframe in 4 bytes at High Speed. Devices also send one speed's unit at the other
+// speed, and either number format in either length.
+static const struct {
+    const char *name;
+    int per_second;  // frames or microframes
+    int one;         // the value that stands for one audio frame
+    int bytes;
+} FB_UNITS[] = {
+    {"16.16 per microframe in 4 bytes", 8000, 65536, 4},
+    {"16.16 per microframe in 3 bytes", 8000, 65536, 3},
+    {"16.16 per frame in 4 bytes", 1000, 65536, 4},
+    {"10.14 per frame in 3 bytes", 1000, 16384, 3},
+    {"10.14 per frame in 4 bytes", 1000, 16384, 4},
+    {"10.14 per microframe in 4 bytes", 8000, 16384, 4},
+};
+
+// The rate the driver sends at must be the one the device last asked for, to the hertz
+static void expect_feedback_hz(const char *what, uint32_t hz)
+{
+    const uint32_t sends = (uint32_t)(((uint64_t)g_iface->fb_frames_q16 * g_iface->packets_per_sec + 32768) >> 16);
+    if (sends + 1 < hz || sends > hz + 1) {
+        fail("%s: the device asked for %" PRIu32 " Hz and the driver sends at %" PRIu32 " Hz", what, hz, sends);
+    }
+}
+
+static void run_feedback(void)
+{
+    if (!g_iface->fb_xfer) {
+        fail("the stream has no feedback endpoint");
+    }
+    for (size_t i = 0; i < sizeof(FB_UNITS) / sizeof(FB_UNITS[0]); i++) {
+        // A new stream each time: the driver learns the unit from the values of the stream
+        restart_stream();
+        const double one_hz = (double)FB_UNITS[i].one / FB_UNITS[i].per_second;
+        send_feedback_value((uint32_t)((g_rate + 10) * one_hz), FB_UNITS[i].bytes);
+        expect_feedback_hz(FB_UNITS[i].name, g_rate + 10);
+        send_feedback_value((uint32_t)((g_rate - 10) * one_hz), FB_UNITS[i].bytes);
+        expect_feedback_hz(FB_UNITS[i].name, g_rate - 10);
+        // With the unit known, twice the rate is a wrong value and not another unit
+        send_feedback_value((uint32_t)(2.0 * g_rate * one_hz), FB_UNITS[i].bytes);
+        expect_feedback_hz(FB_UNITS[i].name, g_rate - 10);
+        printf("  feedback as %s: taken\n", FB_UNITS[i].name);
+    }
+
+    // A first value that no unit brings near the rate is left out, and the next good one is taken
+    restart_stream();
+    send_feedback(1.3);
+    if (g_iface->fb_frames_q16 != 0) {
+        fail("the driver took a first feedback value of 1.3 times the nominal rate");
+    }
+    send_feedback(1.0);
+    expect_feedback_hz("after a value that was left out", g_rate);
+
+    // One report's worth of transfers with feedback of which no value can be used: the stream runs at the nominal
+    // rate against a device on its own clock, so the report must be a warning; run.sh checks its line.
+    restart_stream();
+    for (g_tick = 1; g_tick <= 1000 / CONFIG_UAC_NUM_PACKETS_PER_URB; g_tick++) {
+        while (g_ring_fill + 1600 <= BUFFER_BYTES) {
+            stream_write(1600);
+        }
+        if (g_tick % 10 == 0) {
+            send_feedback(1.3);
+        }
+        if (!complete_one()) {
+            fail("no transfer in flight to complete");
+        }
+    }
     printf("PASS\n");
 }
 
@@ -534,6 +658,10 @@ int main(int argc, char **argv)
     }
     if (strcmp(argv[6], "skips") == 0) {
         run_skips();
+        return 0;
+    }
+    if (strcmp(argv[6], "feedback") == 0) {
+        run_feedback();
         return 0;
     }
 #endif

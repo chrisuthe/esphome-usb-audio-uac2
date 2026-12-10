@@ -30,7 +30,8 @@ The aim is for this repository to become unnecessary: its parts are being offere
 - **Not run on hardware:** the ESP32-P4, Full-Speed ports (ESP32-S2, ESP32-S3), ESP-IDF 5.x, devices behind a hub,
   and the formats listed as untested under [Formats tested](#formats-tested).
   [minimal.yaml](examples/minimal.yaml) compiles for the ESP32-P4 and the ESP32-S3 with ESP-IDF 5.5.6, which is all
-  that is known about them.
+  that is known about them. A device that refuses a rate change, and feedback in any unit but the Modi+'s, have only
+  run in the offline tests.
 
 UAC 1.0 devices go through the same code as in the original driver; the offline tests compare the two on a UAC 1.0
 speaker, a Beosound A1's descriptor and a webcam microphone.
@@ -234,16 +235,20 @@ these changes:
 - UAC 2.0 descriptors: the AudioControl header, clock sources behind selectors and multipliers, AudioStreaming
   formats, Feature Units.
 - The sample rate is set on the clock source: the driver reads the rates it offers, changes the rate only when it
-  differs, and waits until the device calls the clock valid.
+  differs, and waits until the device calls the clock valid. A change the device refuses is asked for up to three
+  times. If the clock then still runs at another rate, the stream does not start, because it would play at the wrong
+  speed.
 - Volume and mute through the UAC 2.0 requests.
 - Packet pacing from the bus speed and the endpoint's `bInterval`. The original assumes 1000 packets a second; a
   High-Speed endpoint takes up to 8000.
 - A feedback endpoint for asynchronous devices. The driver sends as many frames per packet as the device asks for,
-  kept in 16.16 fixed point.
+  kept in 16.16 fixed point. Devices do not agree on the unit they report in (10.14 or 16.16, per frame or per
+  microframe), so the driver takes it from the first value of a stream: the one that puts the value nearest the
+  nominal rate.
 - `uac_host_device_get_tx_progress()`: what playback has really taken from the buffer, and what the next transfer
   needs.
 - Once a second the driver logs a warning if playback packets were skipped or failed, if a transfer had to wait for
-  data, or if the device's feedback moved far from the nominal rate.
+  data, if the device's feedback moved far from the nominal rate, or if none of its feedback could be used.
 - It sets `CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE` to 4096 (UAC 2.0 configuration descriptors are long) and keeps
   eight sample rates for each alternate setting.
 - On the chips with a High-Speed port (ESP32-P4, ESP32-S31) it selects the USB FIFO split that favours playback

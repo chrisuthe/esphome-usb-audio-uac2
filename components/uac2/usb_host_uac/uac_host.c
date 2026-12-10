@@ -133,6 +133,7 @@ static const char *TAG = "uac-host";
 #define UAC2_EP_USAGE_MASK                  (0x30)      // bmAttributes usage type of an isochronous endpoint
 #define UAC2_EP_USAGE_FEEDBACK              (0x10)
 #define UAC2_FB_INTERVAL_MAX                (6)         // bInterval of 32 frames, the longest gap the host controller schedules for one packet
+#define UAC2_FB_SHIFT_UNKNOWN               (INT8_MIN)  // fb_shift until a feedback value was taken
 #define UAC2_RANGE_MAX_SUBRANGES            (16)
 // A sample rate RANGE answer is the largest control transfer: wNumSubRanges, then MIN, MAX and RES of each subrange
 #define UAC2_RANGE_MAX_LEN                  (2 + 12 * UAC2_RANGE_MAX_SUBRANGES)
@@ -219,7 +220,7 @@ typedef struct uac_interface {
     uint32_t packet_size_frac;                 /*!< remainder in frames/second when dividing sample_rate by packets_per_sec */
     uint32_t packet_frac_accum;                /*!< running fractional frame accumulator (0..packets_per_sec-1) */
     bool ep_freq_set;                          /*!< endpoint sampling frequency programmed successfully since stream start */
-    uint8_t fb_packet_scale;                   /*!< UAC 2.0: frames or microframes per packet; the feedback counts audio frames in one of those */
+    int8_t fb_shift;                           /*!< UAC 2.0: bits a feedback value is shifted left to be frames per packet in 16.16 */
     usb_transfer_t *fb_xfer;                   /*!< UAC 2.0: feedback endpoint transfer, NULL if the stream has none */
     _Atomic uint32_t fb_frames_q16;            /*!< UAC 2.0: frames per packet the device asked for (16.16), 0 if none yet.
                                                     Written by the feedback callback, read by whoever fills a transfer */
@@ -286,7 +287,7 @@ static esp_err_t uac_cs_request_set(uac_device_t *uac_device, const uac_cs_reque
 static esp_err_t uac_cs_request_get(uac_device_t *uac_device, const uac_cs_request_t *req, size_t *actual_length);
 static esp_err_t uac_cs_request_set_ep_frequency(uac_iface_t *iface, uint8_t ep_addr, uint32_t freq);
 static esp_err_t uac2_cs_request_set_clock_frequency(uac_iface_t *iface, uint8_t clock_id, uint32_t freq);
-static void uac2_prepare_clock(uac_iface_t *iface, uint8_t clock_id, uint32_t freq);
+static esp_err_t uac2_prepare_clock(uac_iface_t *iface, uint8_t clock_id, uint32_t freq);
 
 // --------------------------- Utility Functions --------------------------------
 /**
@@ -1580,12 +1581,28 @@ static void stream_fb_xfer_done(usb_transfer_t *fb_xfer)
     const usb_isoc_packet_desc_t *packet = &fb_xfer->isoc_packet_desc[0];
     if (packet->status == USB_TRANSFER_STATUS_COMPLETED && packet->actual_num_bytes >= 3) {
         const uint8_t *data = fb_xfer->data_buffer;
-        // Full-Speed devices report frames per 1 ms frame as 10.14 in 3 bytes; 4 bytes hold 16.16, per microframe on High-Speed
-        const uint32_t frames_q16 = (packet->actual_num_bytes == 3 ? (uint32_t)(data[0] | (data[1] << 8) | (data[2] << 16)) << 2 : _uac_le32(data))
-                                    * iface->fb_packet_scale;
-        // A value far from the nominal rate is in a format this does not know, so it is left out
         const uint32_t nominal_q16 = (uint32_t)(((uint64_t)iface->iface_alt[iface->cur_alt].cur_sampling_freq << 16) / iface->packets_per_sec);
-        if (frames_q16 > nominal_q16 - nominal_q16 / 8 && frames_q16 < nominal_q16 + nominal_q16 / 8) {
+        // The specification has frames per 1 ms frame as 10.14 in 3 bytes at Full Speed and frames per microframe as
+        // 16.16 in 4 bytes at High Speed. Devices also send one speed's format at the other, and a packet may span
+        // several (micro)frames. Each of these is frames per packet in 16.16 shifted by some bits, so the first value
+        // says which it is: the shift that brings it nearest the nominal rate. The values after it take the same
+        // shift, where twice the rate is a wrong value and not another format.
+        uint64_t scaled = packet->actual_num_bytes == 3 ? (uint32_t)(data[0] | (data[1] << 8) | (data[2] << 16)) : _uac_le32(data);
+        int8_t shift = iface->fb_shift;
+        if (shift == UAC2_FB_SHIFT_UNKNOWN) {
+            for (shift = 0; scaled && scaled < nominal_q16 - nominal_q16 / 4; shift++) {
+                scaled <<= 1;
+            }
+            for (; scaled > nominal_q16 + nominal_q16 / 2; shift--) {
+                scaled >>= 1;
+            }
+        } else {
+            scaled = shift >= 0 ? scaled << shift : scaled >> -shift;
+        }
+        // A value that is still far from the nominal rate is left out, and the next one is tried at every shift again
+        if (scaled > nominal_q16 - nominal_q16 / 8 && scaled < nominal_q16 + nominal_q16 / 8) {
+            const uint32_t frames_q16 = (uint32_t)scaled;
+            iface->fb_shift = shift;
             if (iface->fb_frames_q16 == 0) {
                 ESP_LOGI(TAG, "Feedback asks for %" PRIu32 " Hz", (uint32_t)(((uint64_t)frames_q16 * iface->packets_per_sec) >> 16));
             }
@@ -1597,6 +1614,7 @@ static void stream_fb_xfer_done(usb_transfer_t *fb_xfer)
                 iface->stat_fb_max_q16 = frames_q16;
             }
         } else {
+            iface->fb_shift = UAC2_FB_SHIFT_UNKNOWN;
             iface->stat_fb_ignored++;
         }
     } else {
@@ -1653,7 +1671,9 @@ static void _uac_report_tx_stats(uac_iface_t *iface, const usb_transfer_t *xfer)
     const uint32_t fb_max_hz = (uint32_t)(((uint64_t)iface->stat_fb_max_q16 * pps) >> 16);
     // More than 0.2 % from the nominal rate
     const bool fb_swing = iface->stat_fb_reads && (fb_min_hz < nominal_hz - nominal_hz / 500 || fb_max_hz > nominal_hz + nominal_hz / 500);
-    const esp_log_level_t level = (iface->stat_tx_skipped || iface->stat_tx_failed || iface->stat_tx_waits || fb_swing) ? ESP_LOG_WARN : ESP_LOG_DEBUG;
+    // The device sent feedback and none of it could be used, so playback ran at the nominal rate
+    const bool fb_unused = iface->stat_fb_ignored && !iface->stat_fb_reads;
+    const esp_log_level_t level = (iface->stat_tx_skipped || iface->stat_tx_failed || iface->stat_tx_waits || fb_swing || fb_unused) ? ESP_LOG_WARN : ESP_LOG_DEBUG;
     if (iface->fb_xfer) {
         ESP_LOG_LEVEL_LOCAL(level, TAG, "Playback: of %" PRIu32 " packets, %" PRIu32 " were skipped and %" PRIu32 " failed; %" PRIu32
                             " transfers waited for data; feedback %" PRIu32 " to %" PRIu32 " Hz in %" PRIu32 " reads, %" PRIu32 " ignored",
@@ -1945,7 +1965,8 @@ static esp_err_t uac_host_interface_resume(uac_iface_t *iface)
     const uint8_t clock_id = iface->iface_alt[iface->cur_alt].clock_id;
     if (clock_id) {
         // UAC 2.0: the clock source sets the rate, and devices expect it before the interface starts streaming.
-        uac2_prepare_clock(iface, clock_id, iface->iface_alt[iface->cur_alt].cur_sampling_freq);
+        UAC_RETURN_ON_ERROR(uac2_prepare_clock(iface, clock_id, iface->iface_alt[iface->cur_alt].cur_sampling_freq),
+                            "Unable to set the clock's sample rate");
     }
 
     // Set Interface alternate setting
@@ -2022,6 +2043,7 @@ static esp_err_t uac_host_interface_resume(uac_iface_t *iface)
         iface->packet_frac_accum = 0;
         iface->fb_accum_q16 = 0;
         iface->fb_frames_q16 = 0;
+        iface->fb_shift = UAC2_FB_SHIFT_UNKNOWN;
         iface->stat_tx_xfers = 0;
         iface->stat_tx_packets = 0;
         iface->stat_tx_skipped = 0;
@@ -2029,6 +2051,8 @@ static esp_err_t uac_host_interface_resume(uac_iface_t *iface)
         iface->stat_tx_waits = 0;
         iface->stat_fb_reads = 0;
         iface->stat_fb_ignored = 0;
+        iface->stat_fb_min_q16 = 0;
+        iface->stat_fb_max_q16 = 0;
         // for TX, we submit the first transfer with data 0 to make the speaker quiet
         for (int i = 0; i < iface->xfer_num; i++) {
             assert(iface->free_xfer_list[i]);
@@ -2451,8 +2475,9 @@ static esp_err_t uac2_cs_request_get_clock_cur(uac_device_t *uac_device, uint8_t
  * @param[in] iface       Pointer to UAC interface structure
  * @param[in] clock_id    Clock source ID
  * @param[in] freq        Sample rate the stream needs
+ * @return esp_err_t      An error if the clock is known to run at another rate and the device refuses the change
  */
-static void uac2_prepare_clock(uac_iface_t *iface, uint8_t clock_id, uint32_t freq)
+static esp_err_t uac2_prepare_clock(uac_iface_t *iface, uint8_t clock_id, uint32_t freq)
 {
     uac_device_t *uac_device = iface->parent;
     uint8_t tmp[4] = {0};
@@ -2462,25 +2487,44 @@ static void uac2_prepare_clock(uac_iface_t *iface, uint8_t clock_id, uint32_t fr
     }
     if (current == freq) {
         ESP_LOGI(TAG, "Clock %d already at %" PRIu32 " Hz", clock_id, freq);
-        return;
+        return ESP_OK;
     }
 
     ESP_LOGI(TAG, "Set clock %d frequency %" PRIu32 " (was %" PRIu32 ")", clock_id, freq, current);
-    if (uac2_cs_request_set_clock_frequency(iface, clock_id, freq) != ESP_OK) {
-        // A fixed-rate clock refuses the request, which is harmless because it already runs at its only rate.
+    // A device may STALL a control request right after a suspend, see uac_host_interface_resume()
+    esp_err_t ret = ESP_FAIL;
+    for (int attempt = 1; attempt <= UAC_RESUME_CTRL_RETRIES; attempt++) {
+        ret = uac2_cs_request_set_clock_frequency(iface, clock_id, freq);
+        if (ret == ESP_OK) {
+            break;
+        }
+        ESP_LOGW(TAG, "Set clock %d frequency failed (%s), attempt %d/%d", clock_id, esp_err_to_name(ret), attempt,
+                 UAC_RESUME_CTRL_RETRIES);
+        if (attempt < UAC_RESUME_CTRL_RETRIES) {
+            vTaskDelay(pdMS_TO_TICKS(UAC_RESUME_CTRL_RETRY_DELAY_MS));
+        }
+    }
+    if (ret != ESP_OK) {
+        if (current) {
+            // The clock runs at another rate, so the stream would play at the wrong speed
+            ESP_LOGE(TAG, "Clock %d stays at %" PRIu32 " Hz", clock_id, current);
+            return ret;
+        }
+        // Its rate could not be read either. A fixed-rate clock may refuse both requests, which is harmless because
+        // it already runs at its only rate.
         ESP_LOGW(TAG, "Unable to set clock frequency");
-        return;
+        return ESP_OK;
     }
 
     // bmControls bits 3:2: the clock source has a validity control
     if (((_uac2_clock_source_controls(uac_device->cs_ac_desc, clock_id) >> 2) & 0x03) == 0) {
-        return;
+        return ESP_OK;
     }
     uint32_t waited_ms = 0;
     uint8_t valid = 0;
     while (waited_ms < UAC2_CLOCK_VALID_TIMEOUT_MS) {
         if (uac2_cs_request_get_clock_cur(uac_device, clock_id, UAC2_CS_CLOCK_VALID_CONTROL, &valid, 1) != ESP_OK) {
-            return;
+            return ESP_OK;
         }
         if (valid) {
             break;
@@ -2493,6 +2537,7 @@ static void uac2_prepare_clock(uac_iface_t *iface, uint8_t clock_id, uint32_t fr
     } else {
         ESP_LOGW(TAG, "Clock %d still not valid after %" PRIu32 " ms, streaming anyway", clock_id, waited_ms);
     }
+    return ESP_OK;
 }
 
 /**
@@ -3134,7 +3179,6 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
     const uint8_t interval = iface->iface_alt[iface->cur_alt].interval;
     const bool is_high_speed = dev_info.speed == USB_SPEED_HIGH;
     iface->packets_per_sec = (is_high_speed && interval >= 1 && interval <= 4) ? 8000 >> (interval - 1) : 1000;
-    iface->fb_packet_scale = (is_high_speed ? 8000 : 1000) / iface->packets_per_sec;
 
     // enqueue multiple transfers to make sure the data is not lost
     iface->xfer_num = CONFIG_UAC_NUM_ISOC_URBS;

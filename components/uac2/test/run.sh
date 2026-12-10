@@ -122,6 +122,15 @@ capture /tmp/clock_novalid.txt /tmp/stream_new descriptors/30be_100c.bin high 48
 expect /tmp/clock_novalid.txt "PASS"
 echo "ok: clock requests for a clock without a validity control"
 
+# The feedback of an asynchronous device is taken in every unit devices report it in, and a second of playback
+# without one usable value shows as a warning
+for speed in high full; do
+  capture /tmp/feedback_$speed.txt /tmp/stream_new descriptors/30be_100c.bin $speed 48000 16 2 feedback
+  expect /tmp/feedback_$speed.txt "[W][uac-host] Playback: of" \
+    "0 transfers waited for data; feedback 0 to 0 Hz in 0 reads, 33 ignored" "PASS"
+  echo "ok: feedback units, $speed speed"
+done
+
 # Packets the host controller skipped: the driver names each run of them and where in its transfer it sat
 capture /tmp/skips.txt /tmp/stream_new descriptors/0bda_4f25.bin high 48000 16 2 skips
 expect /tmp/skips.txt "Playback: skipped packets 0 to 1 of a transfer of 24" \
