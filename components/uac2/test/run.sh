@@ -135,6 +135,16 @@ capture /tmp/alt_range.txt /tmp/parse_new descriptors/0bda_4f25.bin high 48000 1
 [ "$(grep -c 'start result: FAILED (0x102)' /tmp/alt_range.txt)" = 2 ]   || { echo "FAIL: an alt setting past the last is not refused with ESP_ERR_INVALID_ARG"; exit 1; }
 echo "ok: named alternate setting"
 
+# A UAC 1.0 setting the driver cannot stream is kept with 0 channels and does not fail the interface. The inputs are the
+# A1's descriptor with one byte changed: setting 1's format tag to 0x2001 (AC-3), and its format type to III.
+capture /tmp/ac3_tag.txt /tmp/parse_new descriptors/0cd4_102e_ac3_tag.bin full 48000 16 2
+expect /tmp/ac3_tag.txt "interface 2: speaker, 1 alternate setting(s)" "alt 1: format 0, 0 ch," "start result: FAILED (0x105)"
+capture /tmp/type3.txt /tmp/parse_new descriptors/0cd4_102e_type3.bin full 48000 16 2
+expect /tmp/type3.txt "interface 2: speaker, 1 alternate setting(s)" "0 ch," "start result: FAILED (0x105)"
+! grep -q "interface 2 rejected" /tmp/type3.txt \
+  || { echo "FAIL: a Type III setting still fails its UAC 1.0 interface"; exit 1; }
+echo "ok: UAC 1.0 settings that cannot be streamed"
+
 # The driver's playback totals must match what it really took, with and without feedback, at both speeds
 progress() { # TEXT ARGS...
   text=$1; shift

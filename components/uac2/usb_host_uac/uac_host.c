@@ -129,6 +129,8 @@ static const char *TAG = "uac-host";
 #define UAC2_CS_CLOCK_VALID_CONTROL         (0x02)
 #define UAC2_CLOCK_VALID_POLL_MS            (10)
 #define UAC2_CLOCK_VALID_TIMEOUT_MS         (1000)      // longest a stream start waits for a clock that changed rate to be valid again
+#define UAC1_FORMAT_PCM                     0x0001      // wFormatTag of a UAC 1.0 AudioStreaming interface
+#define UAC1_FORMAT_PCM8                    0x0002
 #define UAC2_FORMAT_PCM                     (1 << 0)    // bmFormats of a Type I AudioStreaming interface
 #define UAC2_EP_USAGE_MASK                  (0x30)      // bmAttributes usage type of an isochronous endpoint
 #define UAC2_EP_USAGE_FEEDBACK              (0x10)
@@ -1071,6 +1073,7 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
         int cs_offset = iface_alt_offset;
         cs_desc = GET_NEXT_DESC(iface_alt_desc, total_length, cs_offset);
         bool parse_continue = true;
+        bool unstreamable = false;  // the setting keeps channels 0, which is how the caller tells it cannot be streamed
         while (cs_desc != NULL && parse_continue) {
             switch (cs_desc->bDescriptorType) {
             case UAC_CS_INTERFACE: {
@@ -1079,13 +1082,21 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
                     _uac2_parse_as_desc((const uint8_t *)cs_desc, iface_alt);
                 } else if (uac_desc->bDescriptorSubtype == UAC_AS_GENERAL) {
                     const uac_as_general_desc_t *as_general_desc = (const uac_as_general_desc_t *)uac_desc;
-                    iface_alt->dev_alt_param.format = as_general_desc->wFormatTag;
                     iface_alt->connected_terminal = as_general_desc->bTerminalLink;
+                    if (as_general_desc->wFormatTag != UAC1_FORMAT_PCM && as_general_desc->wFormatTag != UAC1_FORMAT_PCM8) {
+                        ESP_LOGW(TAG, "UAC Interface %d->%d, format tag 0x%04x is not PCM, setting skipped", iface_desc->bInterfaceNumber, iface_alt->alt_idx, as_general_desc->wFormatTag);
+                        unstreamable = true;
+                    } else {
+                        iface_alt->dev_alt_param.format = as_general_desc->wFormatTag;
+                    }
                 } else if (uac_desc->bDescriptorSubtype == UAC_AS_FORMAT_TYPE) {
                     const uac_as_type_I_format_desc_t *as_format_type_desc = (const uac_as_type_I_format_desc_t *)uac_desc;
                     if (as_format_type_desc->bFormatType != UAC_FORMAT_TYPE_I) {
-                        ESP_LOGE(TAG, "UAC Format Type %d", as_format_type_desc->bFormatType);
-                        UAC_GOTO_ON_FALSE(0, ESP_ERR_NOT_SUPPORTED, "UAC Format Type not supported");
+                        ESP_LOGW(TAG, "UAC Interface %d->%d, format type %d is not I, setting skipped", iface_desc->bInterfaceNumber, iface_alt->alt_idx, as_format_type_desc->bFormatType);
+                        unstreamable = true;
+                    }
+                    if (unstreamable) {
+                        break;
                     }
                     iface_alt->dev_alt_param.channels = as_format_type_desc->bNrChannels;
                     iface_alt->dev_alt_param.subframe_size = as_format_type_desc->bSubframeSize;
