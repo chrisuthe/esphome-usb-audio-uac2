@@ -103,7 +103,12 @@ int main(int argc, char **argv)
     static uint8_t raw[8192];
     const size_t len = fread(raw, 1, sizeof(raw), file);
     fclose(file);
+#ifdef __SANITIZE_ADDRESS__
+    // an exact-size block, so that a read past the configuration descriptor is reported
+    g_config = (const usb_config_desc_t *)memcpy(malloc(len), raw, len);
+#else
     g_config = (const usb_config_desc_t *)raw;
+#endif
     g_speed = strcmp(argv[2], "high") == 0 ? USB_SPEED_HIGH : USB_SPEED_FULL;
     printf("%s: %zu bytes, %s speed\n", argv[1], len, argv[2]);
 

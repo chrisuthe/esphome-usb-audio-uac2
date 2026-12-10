@@ -77,6 +77,10 @@ ASAN_OPTIONS=detect_leaks=0 /tmp/parse_asan descriptors/0cd4_102e_terminal_cut.b
 [ "$(terminal_types terminal_cut)" = "0x0000 0x0301" ] \
   || { echo "FAIL: a terminal cut off by the AudioControl length reports '$(terminal_types terminal_cut)'"; exit 1; }
 echo "ok: a terminal cut off by the AudioControl length is not read"
+# The A1 descriptor cut after setting 1 of the speaker, whose FORMAT_TYPE descriptor is a 9-byte one of type II with
+# a non-zero byte 7. It must not be read as Type I, whose rate table would lie past the configuration descriptor.
+ASAN_OPTIONS=detect_leaks=0 /tmp/parse_asan descriptors/0cd4_102e_type2_short.bin full > /tmp/type2_short.txt 2> /tmp/type2_short.err   || { echo "FAIL: a FORMAT_TYPE descriptor of type II is read as Type I"; head -20 /tmp/type2_short.err; exit 1; }
+echo "ok: a type II FORMAT_TYPE descriptor is not read as Type I"
 
 # A Feature Unit that claims controls of 0 bytes must be skipped, not divided by. The input is the webcam's
 # descriptor with that one byte changed.
