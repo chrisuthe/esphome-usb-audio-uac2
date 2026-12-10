@@ -74,6 +74,21 @@ static uint8_t discrete_rate_count(const uac_host_dev_alt_param_t &alt) {
   return std::min<uint8_t>(alt.sample_freq_type, UAC_FREQ_NUM_MAX);
 }
 
+// True when no setting offers sample_rate but others are offered; `rates` then lists those, as "44100, 96000".
+static bool rate_missing(const uac_host_dev_alt_param_t *alts, uint8_t count, uint32_t sample_rate,
+                         const Offers &offers, char *rates, size_t size) {
+  if (offers.rate_count == 0 || std::any_of(alts, alts + count, [sample_rate](const uac_host_dev_alt_param_t &alt) {
+        return alt_offers_rate(alt, sample_rate);
+      })) {
+    return false;
+  }
+  size_t pos = 0;
+  for (uint8_t i = 0; i < offers.rate_count; i++) {
+    append(rates, size, pos, "%s%" PRIu32, i > 0 ? ", " : "", offers.rates[i]);
+  }
+  return true;
+}
+
 void USBAudioComponent::setup() {
   this->event_queue_ = xQueueCreateStatic(EVENT_QUEUE_LENGTH, sizeof(USBAudioEvent), this->event_queue_storage_.data(),
                                           &this->event_queue_struct_);
@@ -1125,14 +1140,8 @@ bool USBAudioComponent::populate_stream_config_(uac_host_device_handle_t handle,
 
   result.rejected = true;
   const Offers offers = other_offers(alts, count, sample_rate, info.get_bits_per_sample());
-  if (std::none_of(alts, alts + count,
-                   [sample_rate](const uac_host_dev_alt_param_t &a) { return alt_offers_rate(a, sample_rate); }) &&
-      offers.rate_count > 0) {
-    char rates[96];
-    size_t pos = 0;
-    for (uint8_t i = 0; i < offers.rate_count; i++) {
-      append(rates, sizeof(rates), pos, "%s%" PRIu32, i > 0 ? ", " : "", offers.rates[i]);
-    }
+  char rates[96];
+  if (rate_missing(alts, count, sample_rate, offers, rates, sizeof(rates))) {
     ESP_LOGW(TAG, "Microphone interface %u does not offer %" PRIu32 " Hz, only %s Hz", dev_info.iface_num, sample_rate,
              rates);
   } else {
@@ -1177,15 +1186,8 @@ bool USBAudioComponent::probe_output_(uac_host_device_handle_t handle, uint32_t 
     return true;
   }
 
-  if (std::none_of(alts, alts + count, [sample_rate](const uac_host_dev_alt_param_t &alt) {
-        return alt_offers_rate(alt, sample_rate);
-      }) &&
-      out.offers.rate_count > 0) {
-    char rates[96];
-    size_t pos = 0;
-    for (uint8_t i = 0; i < out.offers.rate_count; i++) {
-      append(rates, sizeof(rates), pos, "%s%" PRIu32, i > 0 ? ", " : "", out.offers.rates[i]);
-    }
+  char rates[96];
+  if (rate_missing(alts, count, sample_rate, out.offers, rates, sizeof(rates))) {
     ESP_LOGW(TAG,
              "Speaker interface %u does not offer %" PRIu32 " Hz, only %s Hz; the speaker, resampler and media "
              "pipeline need the same rate",
