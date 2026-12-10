@@ -340,6 +340,9 @@ expect /tmp/no_uac2.txt "Add 'uac2:' to the configuration"
 esphome config /config/minimal.yaml > /tmp/minimal_config.txt 2>&1 \
   || { tail -5 /tmp/minimal_config.txt; echo "FAIL: minimal.yaml is not a valid configuration"; exit 1; }
 echo "ok: usb_audio without a uac2 entry is rejected with the fix named"
+grep -A1 '^select:' /tmp/minimal_config.txt | grep -q -F "platform: usb_audio" \
+  || { echo "FAIL: minimal.yaml's configuration has no usb_audio select"; exit 1; }
+echo "ok: minimal.yaml has the output select"
 
 # STOCK=1 also runs the speaker tests against ESPHome's unchanged usb_audio in this image and prints what it does.
 # It is not part of the result: 2026.11.0b4's speaker fails the volume change test.

@@ -477,6 +477,19 @@ static void test_selector_without_effect() {
   }
 }
 
+static void test_selector_before_the_device() {
+  const std::vector<uac_host_dev_alt_param_t> alts = {alt(2, 2, 16)};
+  Fixture f("selector before the device", {{3, false, SPEAKER_TERMINAL, alts}});
+  f.setup();
+  f.hub.set_output_preference(OutputKind::HEADPHONES);
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 3, 1);
+  if (f.hub.get_output_preference() != OutputKind::HEADPHONES)
+    fail("the selector reads back as %u", static_cast<unsigned>(f.hub.get_output_preference()));
+  f.done();
+}
+
 static void test_named_setting() {
   Fixture f("named setting", device_a());
   f.setup();
@@ -745,6 +758,7 @@ int main() {
   test_selector();
   test_selector_outranks();
   test_selector_without_effect();
+  test_selector_before_the_device();
   test_named_setting();
   test_24_bit_wish();
   test_padded();

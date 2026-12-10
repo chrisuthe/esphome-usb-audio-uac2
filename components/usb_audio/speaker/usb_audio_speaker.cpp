@@ -227,7 +227,7 @@ void USBAudioSpeaker::on_stream_state(StreamEvent event) {
   }
   // Playback stops on a lost device as well as a failed start; the next start() opens it again.
   if (event == StreamEvent::LOST && this->state_ == speaker::STATE_RUNNING) {
-    ESP_LOGW(TAG, "USB device disconnected, stopping playback");
+    ESP_LOGW(TAG, "USB output closed, stopping playback");
   }
   this->stop_();
 }
