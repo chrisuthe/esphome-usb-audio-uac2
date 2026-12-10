@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "esphome/components/usb_audio/text_sensor/usb_audio_text_sensor.h"
 #include "esphome/components/usb_audio/usb_audio.h"
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
@@ -316,6 +317,8 @@ struct Fixture {
   TestHub hub;
   FakePlatform speaker{hub, Endpoint::SPEAKER};
   FakePlatform microphone{hub, Endpoint::MICROPHONE};
+  // Each call of the hub's output listener, as "4 headphones;" or "-1;"
+  std::string outputs;
 
   Fixture(const char *name, std::vector<FakeInterface> interfaces) {
     g_test = name;
@@ -324,6 +327,9 @@ struct Fixture {
     host_log_warnings.clear();
     this->hub.register_speaker(&this->speaker);
     this->hub.register_microphone(&this->microphone);
+    this->hub.add_on_output_callback([this](int iface, OutputKind kind) {
+      this->outputs += iface < 0 ? "-1;" : std::to_string(iface) + " " + LOG_STR_ARG(kind_name(kind)) + ";";
+    });
   }
   void setup() { this->hub.setup(); }
   void announce_all() {
@@ -814,6 +820,128 @@ static void test_microphone_resolution() {
   }
 }
 
+static void expect_outputs(Fixture &f, const char *calls) {
+  if (f.outputs != calls)
+    fail("the output listener heard \"%s\", \"%s\" was expected", f.outputs.c_str(), calls);
+}
+
+// iface -1: none is open
+static void expect_open_output(Fixture &f, int iface, OutputKind kind = OutputKind::AUTOMATIC) {
+  uint8_t open = 0;
+  OutputKind open_kind = OutputKind::AUTOMATIC;
+  const bool any = f.hub.get_open_output(open, open_kind);
+  if (iface < 0 ? !any : any && open == iface && open_kind == kind)
+    return;
+  if (any)
+    fail("get_open_output gives interface %u (%s)", open, LOG_STR_ARG(kind_name(open_kind)));
+  fail("get_open_output gives none");
+}
+
+static void test_in_use_at_plug_in() {
+  Fixture f("in use at plug-in", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_outputs(f, "4 headphones;");
+  expect_open_output(f, 4, OutputKind::HEADPHONES);
+  f.done();
+}
+
+static void test_in_use_after_a_switch() {
+  Fixture f("in use after a switch", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  f.hub.set_output_preference(OutputKind::SPEAKERS);
+  pump(f.hub);
+  expect_outputs(f, "4 headphones;3 speakers;");
+  f.done();
+}
+
+static void test_in_use_after_unplug() {
+  Fixture f("in use after unplug", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  unplug();
+  pump(f.hub);
+  expect_outputs(f, "4 headphones;-1;");
+  expect_open_output(f, -1);
+  f.done();
+}
+
+static void test_in_use_kind_missing() {
+  Fixture f("in use, kind missing", {{1, false, SPEAKER_TERMINAL, {alt(2, 2, 16)}}});
+  f.setup();
+  f.hub.set_output_preference(OutputKind::HEADPHONES);
+  f.announce_all();
+  pump(f.hub);
+  expect_outputs(f, "1 speakers;");
+  f.done();
+}
+
+static void test_in_use_choice_without_effect() {
+  Fixture f("in use, choice without effect", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 4, 1);
+  f.hub.set_output_preference(OutputKind::HEADPHONES);
+  pump(f.hub);
+  expect_outputs(f, "4 headphones;");
+  f.done();
+}
+
+// Pin: the hub before this task made no call either
+static void test_not_in_use_before_a_device() {
+  Fixture f("not in use before a device", device_a());
+  f.setup();
+  pump(f.hub);
+  expect_outputs(f, "");
+  expect_open_output(f, -1);
+  f.done();
+}
+
+static void expect_published(const USBAudioOutputTextSensor &sensor, std::initializer_list<const char *> states) {
+  std::string heard;
+  for (const std::string &state : sensor.published)
+    heard += "\"" + state + "\" ";
+  std::string expected;
+  for (const char *state : states)
+    expected += "\"" + std::string(state) + "\" ";
+  if (heard != expected)
+    fail("the sensor published %s(%zu), %s(%zu) was expected", heard.c_str(), sensor.published.size(),
+         expected.c_str(), states.size());
+}
+
+static void test_sensor_follows_the_outputs() {
+  Fixture f("sensor follows the outputs", device_a());
+  USBAudioOutputTextSensor sensor;
+  sensor.set_parent(&f.hub);
+  f.setup();
+  sensor.setup();
+  f.announce_all();
+  pump(f.hub);
+  f.hub.set_output_preference(OutputKind::SPEAKERS);
+  pump(f.hub);
+  unplug();
+  pump(f.hub);
+  expect_published(sensor, {"none", "interface 4 (headphones)", "interface 3 (speakers)", "none"});
+  f.done();
+}
+
+static void test_sensor_set_up_after_the_output_opened() {
+  Fixture f("sensor set up after the output opened", device_a());
+  USBAudioOutputTextSensor sensor;
+  sensor.set_parent(&f.hub);
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  sensor.setup();
+  expect_published(sensor, {"interface 4 (headphones)"});
+  f.done();
+}
+
 int main() {
   test_default_output();
   test_late_second_output();
@@ -840,6 +968,14 @@ int main() {
   test_microphone_narrowed();
   test_microphone_padded();
   test_microphone_resolution();
+  test_in_use_at_plug_in();
+  test_in_use_after_a_switch();
+  test_in_use_after_unplug();
+  test_in_use_kind_missing();
+  test_in_use_choice_without_effect();
+  test_not_in_use_before_a_device();
+  test_sensor_follows_the_outputs();
+  test_sensor_set_up_after_the_output_opened();
   printf("PASS\n");
   return 0;
 }

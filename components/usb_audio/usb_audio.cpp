@@ -40,7 +40,7 @@ static const LogString *endpoint_name(Endpoint endpoint) {
   return endpoint == Endpoint::SPEAKER ? LOG_STR("Speaker") : LOG_STR("Microphone");
 }
 
-static const LogString *kind_name(OutputKind kind) {
+const LogString *kind_name(OutputKind kind) {
   switch (kind) {
     case OutputKind::HEADPHONES:
       return LOG_STR("headphones");
@@ -369,6 +369,28 @@ void USBAudioComponent::set_output_preference(OutputKind kind) {
   this->choose_speaker_();
 }
 
+void USBAudioComponent::add_on_output_callback(std::function<void(int iface, OutputKind kind)> &&callback) {
+  this->output_callback_.add(std::move(callback));
+}
+
+bool USBAudioComponent::get_open_output(uint8_t &iface, OutputKind &kind) const {
+  if (this->reported_iface_ < 0) {
+    return false;
+  }
+  iface = this->reported_iface_;
+  kind = this->reported_kind_;
+  return true;
+}
+
+void USBAudioComponent::report_output_(int iface, OutputKind kind) {
+  if (iface == this->reported_iface_ && (iface < 0 || kind == this->reported_kind_)) {
+    return;
+  }
+  this->reported_iface_ = iface;
+  this->reported_kind_ = kind;
+  this->output_callback_(iface, kind);
+}
+
 void USBAudioComponent::add_output_(uint8_t addr, uint8_t iface) {
   if (this->endpoint_(Endpoint::SPEAKER).platform == nullptr) {
     ESP_LOGD(TAG, "Speaker interface connected but not configured");
@@ -397,6 +419,7 @@ void USBAudioComponent::clear_outputs_() {
   this->outputs_gen_++;
   // A failed open was for an output of that list.
   this->endpoint_(Endpoint::SPEAKER).open_failed = false;
+  this->report_output_(-1, OutputKind::AUTOMATIC);
 }
 
 int USBAudioComponent::output_index_(uint8_t iface) const {
@@ -447,6 +470,7 @@ void USBAudioComponent::choose_speaker_() {
     return;
   }
   if (chosen < 0) {
+    this->report_output_(-1, OutputKind::AUTOMATIC);
     // Each output's settings were logged by its probe.
     if (ep.active) {
       this->stream_failed_(Endpoint::SPEAKER);
@@ -635,6 +659,9 @@ void USBAudioComponent::on_opened_(const USBAudioEvent &event) {
       this->open_stream_(event.endpoint, ep.deferred_addr, ep.deferred_iface);
       return;
     }
+    if (event.endpoint == Endpoint::SPEAKER) {
+      this->report_output_(-1, OutputKind::AUTOMATIC);
+    }
     // Keep where the device is, so the next start() retries the open without a replug.
     ep.open_failed = true;
     ep.failed_addr = event.addr;
@@ -679,6 +706,7 @@ void USBAudioComponent::on_opened_(const USBAudioEvent &event) {
     if (ep.handle.load() == nullptr) {
       return;
     }
+    this->report_output_(ep.iface, out.output.kind);
   }
   if (ep.active) {
     this->start_stream_(event.endpoint);

@@ -10,6 +10,7 @@
 #include "esphome/components/audio/audio.h"
 #include "esphome/components/usb_audio/format_choice.h"
 #include "esphome/core/component.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/static_task.h"
 
 extern "C" {
@@ -20,6 +21,9 @@ extern "C" {
 }
 
 namespace esphome::usb_audio {
+
+/// The words the log uses for an output kind.
+const LogString *kind_name(OutputKind kind);
 
 enum class Endpoint : uint8_t {
   SPEAKER,
@@ -111,6 +115,10 @@ class USBAudioComponent : public Component {
   /// The selector's kind; main loop only. A change switches the output when another one matches.
   void set_output_preference(OutputKind kind);
   OutputKind get_output_preference() const { return this->selector_; }
+  /// Called in the main loop when the output open for playback changes; iface is -1 when none is open.
+  void add_on_output_callback(std::function<void(int iface, OutputKind kind)> &&callback);
+  /// The output open for playback; false when none is.
+  bool get_open_output(uint8_t &iface, OutputKind &kind) const;
 
   /// Start streaming as soon as the device is connected; the platform hears back through on_stream_state().
   void resume(Endpoint endpoint);
@@ -246,6 +254,8 @@ class USBAudioComponent : public Component {
   void drop_setting_();
   /// The open output, its setting and what else the device offers; at INFO, or in the config dump.
   void log_speaker_output_(bool config);
+  /// Tell the listeners the output open for playback, iface -1 for none, unless it is what they heard last.
+  void report_output_(int iface, OutputKind kind);
 
   // Worker side: the only place that makes blocking driver calls after setup().
   static void worker_task(void *param);
@@ -309,6 +319,11 @@ class USBAudioComponent : public Component {
   bool say_choice_{false};
   int16_t preferred_iface_{-1};
   OutputKind selector_{OutputKind::AUTOMATIC};
+  CallbackManager<void(int, OutputKind)> output_callback_;
+  // The output the listeners heard last, -1 for none; get_open_output() gives it, so a listener that reads it first
+  // stays in step with the calls.
+  int16_t reported_iface_{-1};
+  OutputKind reported_kind_{OutputKind::AUTOMATIC};
   // Written by the worker during a probe, read on the main loop when its PROBED arrives; one probe runs at a time.
   SpeakerOutput probe_result_{};
   // The worker's copy of an interface's settings, for a probe or a microphone start.

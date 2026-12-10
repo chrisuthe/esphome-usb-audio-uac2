@@ -329,7 +329,8 @@ grep '^ok:' /tmp/microphone.txt | sed 's/^ok: /ok: microphone: /'
 
 # The hub's choice of output and setting, against a model of the driver and the platforms
 g++ -std=gnu++20 -Wall -Wno-unused-function -Ihub_stubs -Iesphome_stubs -I/tmp/inc -Istubs -I"$USB/include" \
-  -I../usb_host_uac/include test_hub.cpp ../../usb_audio/usb_audio.cpp -o /tmp/test_hub \
+  -I../usb_host_uac/include test_hub.cpp ../../usb_audio/usb_audio.cpp \
+  ../../usb_audio/text_sensor/usb_audio_text_sensor.cpp -o /tmp/test_hub \
   2> /tmp/test_hub.warn || { cat /tmp/test_hub.warn; exit 1; }
 capture /tmp/hub.txt /tmp/test_hub
 expect /tmp/hub.txt "PASS"
@@ -351,6 +352,9 @@ echo "ok: usb_audio without a uac2 entry is rejected with the fix named"
 grep -A1 '^select:' /tmp/minimal_config.txt | grep -q -F "platform: usb_audio" \
   || { echo "FAIL: minimal.yaml's configuration has no usb_audio select"; exit 1; }
 echo "ok: minimal.yaml has the output select"
+grep -A1 '^text_sensor:' /tmp/minimal_config.txt | grep -q -F "platform: usb_audio" \
+  || { echo "FAIL: minimal.yaml's configuration has no usb_audio text sensor"; exit 1; }
+echo "ok: minimal.yaml has the output text sensor"
 
 # STOCK=1 also runs the speaker tests against ESPHome's unchanged usb_audio in this image and prints what it does.
 # It is not part of the result: 2026.11.0b4's speaker fails the volume change test.

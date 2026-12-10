@@ -47,4 +47,9 @@ microphone:
 select:
   # Which output of a device with several to play on; the choice is kept over restarts
   - platform: usb_audio
-    name: "USB output"
+    name: "Preferred USB output"
+
+text_sensor:
+  # The output of the connected device that is in use
+  - platform: usb_audio
+    name: "USB output in use"
