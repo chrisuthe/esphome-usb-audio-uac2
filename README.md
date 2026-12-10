@@ -133,7 +133,7 @@ A connected device that cannot play has its reason in the configuration dump too
 when it was plugged in: the missing rate and the rates it offers, no setting left that starts, or no setting for the
 requested format; an output whose interface could not be read when it was plugged in is said to be so. With none of
 its interfaces open the hub is not told when such a device is unplugged, so the dump reads
-`Device connected: UNKNOWN` and goes on showing the reason until another device is plugged in or the board restarts.
+`Device connected: UNKNOWN` and can go on showing the reason after the device is unplugged; a restart clears it.
 While they apply to the output in use, the dump also repeats the warnings for a kind on the select or a
 `speaker_interface` the device cannot use, for narrower samples and for stereo mixed down to mono. A device plugged in
 at boot logs them before the network log is up.
