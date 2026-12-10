@@ -403,6 +403,11 @@ static void expect_logged(const std::string &lines, const char *level, const std
     fail("no %s line says \"%s\"; the %s lines were:\n%s", level, text.c_str(), level, lines.c_str());
 }
 
+static void expect_outputs(Fixture &f, const char *calls) {
+  if (f.outputs != calls)
+    fail("the output listener heard \"%s\", \"%s\" was expected", f.outputs.c_str(), calls);
+}
+
 static void dump_config(Fixture &f) {
   clear_log();
   f.hub.dump_config();
@@ -639,6 +644,8 @@ static void test_setting_dropped() {
     fail("interface %u was started, 4 was expected", g_driver.last_start_iface);
   if (!f.speaker.running)
     fail("the platform was not told the stream runs");
+  // Closed and opened again, the output is heard of once
+  expect_outputs(f, "4 headphones;");
   f.done();
 }
 
@@ -1042,11 +1049,6 @@ static void test_microphone_resolution() {
     expect_warning("24-bit microphone audio is narrowed to 16-bit");
     f.done();
   }
-}
-
-static void expect_outputs(Fixture &f, const char *calls) {
-  if (f.outputs != calls)
-    fail("the output listener heard \"%s\", \"%s\" was expected", f.outputs.c_str(), calls);
 }
 
 // iface -1: none is open
