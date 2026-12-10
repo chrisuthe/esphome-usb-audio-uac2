@@ -57,6 +57,8 @@ class USBAudioMicrophone : public microphone::Microphone,
 
   static void mic_task(void *param);
   void mic_task_loop_();
+  /// One read of the running stream, converted from usb_info and published; carry is the task's cut-off bytes.
+  void read_once_(const audio::AudioStreamInfo &usb_info, size_t &carry);
   void request_(uint8_t set, uint8_t clear);
 
   // The data callback takes a std::vector, so this is reserved once in setup() and only ever resized within its
@@ -66,9 +68,11 @@ class USBAudioMicrophone : public microphone::Microphone,
   // format. The task takes it under format_lock_ when a stream starts.
   audio::AudioStreamInfo usb_info_;
   portMUX_TYPE format_lock_ = portMUX_INITIALIZER_UNLOCKED;
-  // Reads land here, 2 read periods of the USB format, when it differs from the configured one; otherwise empty and
-  // reads land in frame_. set_usb_format() replaces it, which the hub does only while the task is idle.
-  std::vector<uint8_t> read_;
+  // Reads land here, 2 read periods of the USB format, when it differs from the configured one; otherwise reads land
+  // in frame_. set_usb_format() frees it and sets the size, and the stream allocates it when it runs; both happen on
+  // the main loop while the task is idle.
+  uint8_t *read_{nullptr};
+  size_t read_size_{0};
   // Created once in setup() and parked between streams.
   StaticTask mic_task_;
   std::atomic<uint8_t> commands_{0};

@@ -794,6 +794,26 @@ static void test_microphone_padded() {
   f.done();
 }
 
+// The warning goes by the device's bit resolution; the format the platform converts from by its subframe size
+static void test_microphone_resolution() {
+  {
+    Fixture f("microphone 24-bit in 4 bytes", {});
+    start_microphone(f, {alt(2, 4, 24, {48000})}, audio::AudioStreamInfo(24, 2, 48000));
+    expect_start(1, 48000);
+    expect_told(f, 32, 2, 48000, Endpoint::MICROPHONE);
+    if (warnings() != 0)
+      fail("%d WARNINGs logged for 24-bit samples read as 24-bit:\n%s", warnings(), host_log_warnings.c_str());
+    f.done();
+  }
+  {
+    Fixture f("microphone 24-bit in 4 bytes to 16-bit", {});
+    start_microphone(f, {alt(2, 4, 24, {48000})}, audio::AudioStreamInfo(16, 2, 48000));
+    expect_told(f, 32, 2, 48000, Endpoint::MICROPHONE);
+    expect_warning("24-bit microphone audio is narrowed to 16-bit");
+    f.done();
+  }
+}
+
 int main() {
   test_default_output();
   test_late_second_output();
@@ -819,6 +839,7 @@ int main() {
   test_microphone_rate_missing();
   test_microphone_narrowed();
   test_microphone_padded();
+  test_microphone_resolution();
   printf("PASS\n");
   return 0;
 }

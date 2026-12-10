@@ -721,8 +721,8 @@ void USBAudioComponent::on_started_(const USBAudioEvent &event) {
   } else {
     const audio::AudioStreamInfo configured = ep.platform->get_configured_stream_info();
     const audio::AudioStreamInfo usb(event.bits, event.channels, configured.get_sample_rate());
-    if (usb.get_bits_per_sample() > configured.get_bits_per_sample()) {
-      ESP_LOGW(TAG, "%u-bit microphone audio is narrowed to %u-bit", usb.get_bits_per_sample(),
+    if (event.resolution > configured.get_bits_per_sample()) {
+      ESP_LOGW(TAG, "%u-bit microphone audio is narrowed to %u-bit", event.resolution,
                configured.get_bits_per_sample());
     }
     if (usb.get_channels() > configured.get_channels()) {
@@ -1116,6 +1116,7 @@ bool USBAudioComponent::populate_stream_config_(uac_host_device_handle_t handle,
     stream_config.alt_setting = alt;
     stream_config.sample_freq = sample_rate;
     result.bits = alts[alt - 1].subframe_size * 8;
+    result.resolution = std::min(alts[alt - 1].bit_resolution, result.bits);
     result.channels = alts[alt - 1].channels;
     ESP_LOGI(TAG, "Microphone: interface %u, setting %u: %" PRIu32 " Hz, %u-bit, %u channel%s", dev_info.iface_num,
              alt, sample_rate, result.bits, result.channels, result.channels == 1 ? "" : "s");

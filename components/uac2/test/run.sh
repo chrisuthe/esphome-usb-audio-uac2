@@ -319,6 +319,14 @@ capture /tmp/speaker.txt /tmp/test_speaker
 expect /tmp/speaker.txt "PASS"
 grep '^ok:' /tmp/speaker.txt | sed 's/^ok: /ok: speaker: /'
 
+# What ESPHome's microphone (the local usb_audio copy) publishes from the bytes a device sends
+g++ -std=gnu++20 -Wall -Wno-unused-function -Iesphome_stubs -I/tmp/inc -Istubs -I"$USB/include" \
+  -I../usb_host_uac/include test_microphone.cpp ../../usb_audio/microphone/usb_audio_microphone.cpp \
+  -o /tmp/test_microphone 2> /tmp/test_microphone.warn || { cat /tmp/test_microphone.warn; exit 1; }
+capture /tmp/microphone.txt /tmp/test_microphone
+expect /tmp/microphone.txt "PASS"
+grep '^ok:' /tmp/microphone.txt | sed 's/^ok: /ok: microphone: /'
+
 # The hub's choice of output and setting, against a model of the driver and the platforms
 g++ -std=gnu++20 -Wall -Wno-unused-function -Ihub_stubs -Iesphome_stubs -I/tmp/inc -Istubs -I"$USB/include" \
   -I../usb_host_uac/include test_hub.cpp ../../usb_audio/usb_audio.cpp -o /tmp/test_hub \

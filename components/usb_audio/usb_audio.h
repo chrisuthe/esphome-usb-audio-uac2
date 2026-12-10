@@ -85,8 +85,10 @@ struct USBAudioEvent {
   // STARTED: the start will fail the same way until the device reconnects: the device does not support the configured
   // format, or the host cannot allocate its pipe.
   bool rejected{false};
-  // Microphone STARTED: the started setting's subframe size in bits, and its channels.
+  // Microphone STARTED: the started setting's subframe size in bits, its bit resolution (at most the subframe size),
+  // and its channels.
   uint8_t bits{0};
+  uint8_t resolution{0};
   uint8_t channels{0};
 };
 
