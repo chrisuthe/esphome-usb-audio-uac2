@@ -187,7 +187,7 @@ echo "ok: units, terminals and clocks that do not fit their descriptor or the Au
 bad cycle_playback full "terminal 1, feature unit 0 vol 0x00 mute 0x00"
 bad cycle_capture full "terminal 6, feature unit 0 vol 0x00 mute 0x00"
 echo "ok: unit links that form a cycle are given up"
-for name in ac_cs_2byte as_cs_2byte; do
+for name in ac_cs_2byte ac_cs_cut as_cs_2byte; do
   bad $name full
   tail -n +2 /tmp/bad_$name.txt | diff /tmp/a1_full_tail.txt - > /dev/null || { echo "FAIL: $name differs from a1_full"; exit 1; }
 done

@@ -167,6 +167,11 @@ def main():
     d = ca7()
     write(out, "uac2_as_cs_2byte", d[: interface(d, 5, 0)] + [bytearray([2, 0x24])])
 
+    # ac_last ending in the first 2 bytes of a class-specific interface descriptor that claims 9
+    d = a1()
+    start, end = interface(d, 0, 0), interface(d, 1, 0)
+    write(out, "ac_cs_cut", d[:start] + d[end:] + d[start:end] + [bytearray([9, 0x24])])
+
     # Clock source 6 moved to the end of the AudioControl block, which is cut to keep 5 of its 8 bytes (bmControls
     # outside), then 3 (bClockID outside)
     for name, cut in (("uac2_clock_cut", 3), ("uac2_clock_id_cut", 5)):

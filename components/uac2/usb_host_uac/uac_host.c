@@ -2260,14 +2260,18 @@ static esp_err_t _uac_host_device_add(uint8_t addr, usb_device_handle_t dev_hdl,
             uac_device->ctrl_iface_num = iface_desc->bInterfaceNumber;
             // break if all UAC control class specific descriptors are parsed
             while (uac_cs_desc != NULL) {
+                const size_t remaining = total_length - ((const uint8_t *)uac_cs_desc - (const uint8_t *)config_desc);
+                if (uac_cs_desc->bLength > remaining) {
+                    // Cut off by the end of the config descriptor: ends the loop, refuses the device if it had no header yet
+                    UAC_GOTO_ON_FALSE(uac_device->cs_ac_desc, ESP_ERR_INVALID_SIZE, "UAC AC descriptor cut off");
+                    break;
+                }
                 // A descriptor without its subtype is skipped
                 switch (uac_cs_desc->bLength >= 3 ? uac_cs_desc->bDescriptorSubtype : 0) {
                 case UAC_AC_HEADER: {
                     const uac_ac_header_desc_t *header_desc = (const uac_ac_header_desc_t *)uac_cs_desc;
-                    // The header must lie inside the config descriptor and hold wTotalLength, one byte later in UAC 2.0
-                    size_t remaining = total_length - ((const uint8_t *)uac_cs_desc - (const uint8_t *)config_desc);
-                    UAC_GOTO_ON_FALSE(header_desc->bLength >= 7 && header_desc->bLength <= remaining,
-                                      ESP_ERR_INVALID_SIZE, "UAC AC header length invalid");
+                    // The header must hold wTotalLength, one byte later in UAC 2.0
+                    UAC_GOTO_ON_FALSE(header_desc->bLength >= 7, ESP_ERR_INVALID_SIZE, "UAC AC header length invalid");
                     if (header_desc->bcdADC != 0x0100 && header_desc->bcdADC != UAC2_BCD_ADC) {
                         ESP_LOGW(TAG, "UAC version 0x%04X not supported", header_desc->bcdADC);
                         free(uac_device);
