@@ -152,6 +152,56 @@ capture /tmp/ac3_reversed.txt /tmp/parse_new descriptors/0cd4_102e_ac3_reversed.
 expect /tmp/ac3_reversed.txt "interface 2: speaker, 1 alternate setting(s)" "alt 1: format 0, 0 ch," "start result: FAILED (0x105)"
 echo "ok: UAC 1.0 settings that cannot be streamed"
 
+# Descriptors broken on purpose, each described in bad_descriptors.py. The driver copy must refuse or skip what is
+# broken and, under AddressSanitizer, read nothing outside the configuration descriptor.
+python3 bad_descriptors.py /tmp/bad
+bad() { # NAME "ARGS" TEXT...
+  name=$1; args=$2; shift 2
+  ASAN_OPTIONS=detect_leaks=0 /tmp/parse_asan /tmp/bad/$name.bin $args > /tmp/bad_$name.txt 2> /tmp/bad_$name.err     || { grep -m3 -E 'ERROR:|Assertion|#0 ' /tmp/bad_$name.err; echo "FAIL: broken descriptor $name stops the driver copy"; exit 1; }
+  expect /tmp/bad_$name.txt "$@"
+}
+SPEAKER_OFF="alt 1: format 0, 0 ch,"
+bad ac_last full
+tail -n +2 expected/a1_full.txt > /tmp/a1_full_tail.txt
+tail -n +2 /tmp/bad_ac_last.txt | diff /tmp/a1_full_tail.txt - > /dev/null || { echo "FAIL: ac_last differs from a1_full"; exit 1; }
+echo "ok: an AudioControl interface last in the configuration descriptor"
+for name in ac_len_long ac_len_short ac_header_short ac_header_cut uac2_header_short; do
+  bad $name full "device rejected: 0x104"
+done
+echo "ok: a broken AudioControl header is rejected"
+for name in ot_cut ot_short selector_pins mixer_pins selector_short; do
+  bad $name full
+done
+for name in fu_cut fu_short; do
+  bad $name full "terminal 1, feature unit 0 vol 0x00 mute 0x00"
+done
+bad uac2_clock_cut "high 48000 16 2"
+bad uac2_clock_id_cut "high 48000 16 2"
+echo "ok: units, terminals and clocks that do not fit their descriptor or the AudioControl block are not read"
+bad uac2_as_cut high
+bad ep_cut full "$SPEAKER_OFF 0-bit in 0 byte(s), endpoint 0x00"
+echo "ok: a descriptor cut off by the end of the configuration descriptor is not read"
+bad no_alt0 "full add 2" "interface 2 add: 0x105"
+echo "ok: an interface without setting 0 is refused"
+for name in as_alt0_only_last as_alt0_only_next; do
+  bad $name "full check" "event: interface 1 RX" "interface check: 0x0"
+  ! grep -q "event: interface 2" /tmp/bad_$name.txt || { echo "FAIL: $name sends an event for interface 2"; exit 1; }
+done
+echo "ok: an interface with only setting 0 sends no event"
+bad as_general_short full "$SPEAKER_OFF" "AS_GENERAL descriptor too short"
+[ "$(sed -n 2,7p /tmp/bad_as_general_short.txt)" = "$(sed -n 2,7p expected/a1_full.txt)" ]   || { echo "FAIL: as_general_short changes the microphone"; exit 1; }
+for name in type1_short format_type_short type1_range_short; do
+  bad $name full "$SPEAKER_OFF"
+done
+bad type1_rates_cut full
+[ "$(grep 'rates:' /tmp/bad_type1_rates_cut.txt | tail -1)" = "$(grep 'rates:' expected/a1_full.txt | tail -1)" ]   || { echo "FAIL: type1_rates_cut reads$(grep 'rates:' /tmp/bad_type1_rates_cut.txt | tail -1)"; exit 1; }
+bad ep_short full "$SPEAKER_OFF 0-bit in 0 byte(s), endpoint 0x00"
+bad cs_ep_short full "$(grep 'endpoint 0x83' expected/a1_full.txt | sed 's/^ *//')"
+echo "ok: UAC 1.0 descriptors too short for a field are not read past their end"
+bad no_endpoint full "$SPEAKER_OFF"
+bad mixed_direction high "interface 3: speaker, 8 alternate setting(s)" "alt 8: format 0, 0 ch,"
+echo "ok: a setting without a data endpoint in its interface's direction cannot be streamed"
+
 # The driver's playback totals must match what it really took, with and without feedback, at both speeds
 progress() { # TEXT ARGS...
   text=$1; shift

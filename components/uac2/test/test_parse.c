@@ -1,6 +1,8 @@
 // Replays a raw configuration descriptor through the UAC host driver's own parsing and stream start, with the
 // USB host library replaced by stubs that print what the driver asks of the device.
 // Usage: test_parse DESCRIPTOR.bin full|high [RATE BITS CHANNELS]
+//        test_parse DESCRIPTOR.bin full|high check        the events of the plug-in check
+//        test_parse DESCRIPTOR.bin full|high add IFACE    add one interface by number
 // Built once against the original driver and once (-DPATCHED) against the UAC 2.0 copy.
 
 #include "uac_host.c"  // unity build: the functions under test are static
@@ -97,6 +99,12 @@ static void start_stream(uac_iface_t *iface, uint32_t rate, uint8_t bits, uint8_
     printf("  stop: 0x%X\n", uac_host_device_stop(iface));
 }
 
+static void print_event(uint8_t addr, uint8_t iface_num, const uac_host_driver_event_t event, void *arg)
+{
+    printf("  event: interface %d %s\n", iface_num, event == UAC_HOST_DRIVER_EVENT_RX_CONNECTED ? "RX" :
+           event == UAC_HOST_DRIVER_EVENT_TX_CONNECTED ? "TX" : "other");
+}
+
 int main(int argc, char **argv)
 {
     FILE *file = fopen(argv[1], "rb");
@@ -116,6 +124,11 @@ int main(int argc, char **argv)
     STAILQ_INIT(&s_uac_driver->uac_devices_tailq);
     STAILQ_INIT(&s_uac_driver->uac_ifaces_tailq);
     s_uac_driver->client_handle = (usb_host_client_handle_t)1;
+    if (argc > 3 && strcmp(argv[3], "check") == 0) {
+        s_uac_driver->user_cb = print_event;
+        printf("  interface check: 0x%X\n", uac_host_interface_check(1, g_config));
+        return 0;
+    }
 
     uac_device_t *uac_device = NULL;
     esp_err_t err = _uac_host_device_add(1, (usb_device_handle_t)1, g_config, &uac_device);
@@ -126,6 +139,16 @@ int main(int argc, char **argv)
 #ifdef PATCHED
     printf("  UAC version 0x%04X, control interface %d\n", uac_device->bcd_adc, uac_device->ctrl_iface_num);
 #endif
+    if (argc > 4 && strcmp(argv[3], "add") == 0) {
+        // Also an interface the walk below skips, such as one without setting 0
+        uac_iface_t *iface = NULL;
+        err = uac_host_interface_add(uac_device, atoi(argv[4]), &iface);
+        printf("  interface %s add: 0x%X\n", argv[4], err);
+        if (err == ESP_OK) {
+            print_interface(iface);
+        }
+        return 0;
+    }
 
     int offset = 0;
     const usb_intf_desc_t *intf = GET_NEXT_INTERFACE_DESC(g_config, g_config->wTotalLength, offset);
