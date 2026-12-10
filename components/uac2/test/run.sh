@@ -218,12 +218,12 @@ echo "ok: UAC 1.0 descriptors too short for a field are not read past their end"
 bad no_endpoint full "$SPEAKER_OFF"
 bad mixed_direction high "interface 3: speaker, 8 alternate setting(s)" "alt 8: format 0, 0 ch,"
 echo "ok: a setting without a data endpoint in its interface's direction cannot be streamed"
-# The StarTech with speaker setting 3 tagged AC-3: that setting cannot be streamed, and the others parse as before
-bad startech_ac3 "full 48000 16 2" "interface 1: speaker, 5 alternate setting(s)" "alt 3: format 0, 0 ch,"
-but_alt3() { tail -n +2 "$1" | grep -v "Interface 1->3, format tag" | sed '/alt 3:/,+1d'; }
-but_alt3 expected/startech_full_48000.txt > /tmp/startech_but_alt3.txt
-but_alt3 /tmp/bad_startech_ac3.txt | diff /tmp/startech_but_alt3.txt - > /dev/null \
-  || { echo "FAIL: startech_ac3 differs from startech_full_48000 outside setting 3"; exit 1; }
+# The StarTech with speaker setting 2 tagged AC-3: that setting cannot be streamed, and the others parse as before
+bad startech_ac3 "full 48000 16 2" "interface 1: speaker, 5 alternate setting(s)" "alt 2: format 0, 0 ch,"
+but_alt2() { tail -n +2 "$1" | grep -v "Interface 1->2, format tag" | sed '/alt 2:/,+1d'; }
+but_alt2 expected/startech_full_48000.txt > /tmp/startech_but_alt2.txt
+but_alt2 /tmp/bad_startech_ac3.txt | diff /tmp/startech_but_alt2.txt - > /dev/null \
+  || { echo "FAIL: startech_ac3 differs from startech_full_48000 outside setting 2"; exit 1; }
 echo "ok: an encoded setting beside PCM settings"
 
 # The driver's playback totals must match what it really took, with and without feedback, at both speeds

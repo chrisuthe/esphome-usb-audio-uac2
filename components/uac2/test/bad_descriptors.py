@@ -258,9 +258,10 @@ def main():
     d = d[:first] + [x for x in d[first:last] if x[1] not in (0x05, 0x25)] + d[last:]
     write(out, "no_endpoint", d)
 
-    # Not broken: the StarTech's speaker setting 3 (4 channels) with format tag 0x2001 (AC-3), beside its PCM settings
+    # Not broken: the StarTech's speaker setting 2, the one chosen for 48000 Hz 16-bit stereo, with format tag 0x2001
+    # (AC-3), beside its PCM settings
     d = load("0d8c_0102")
-    d[where(d, 0x24, 0x01, after=interface(d, 1, 3))][5:7] = (0x2001).to_bytes(2, "little")
+    d[where(d, 0x24, 0x01, after=interface(d, 1, 2))][5:7] = (0x2001).to_bytes(2, "little")
     write(out, "startech_ac3", d)
 
 
