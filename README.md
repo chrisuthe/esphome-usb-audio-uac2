@@ -413,10 +413,13 @@ High-Speed port on such a build (ESP32-P4) is untested and may lose packets.
   the interface, and with the device's last open interface the device too. The driver's disconnect handler closes
   each interface of the device as well: it can fail its `assert` that the device is still listed, wait on the lock
   that the hub's close then deletes, or use the freed interface. It has not been seen on hardware.
-- **A restart while audio plays** took about a second longer and logged one warning, `usb_audio did not complete
-  teardown within 1000 ms`. Seen once, on 2026-12-10 with the CUBILUX CA7: the board then restarted, kept the
-  chosen output, and the CA7 played afterwards. Restarts made while nothing played logged no such line. Whether
-  earlier versions do the same has not been tried.
+- **A restart while a stream runs** took about a second longer and logged one warning, `usb_audio did not complete
+  teardown within 1000 ms`. Seen at both such restarts on 2026-12-10, with the CUBILUX CA7, and at none of six
+  restarts without a running stream: the board then restarted, kept the chosen output, and the CA7 played
+  afterwards. Stopping a running stream is a control transfer, which completes only when the USB host library's
+  events are handled, and ESPHome's `usb_host` handles them in its `loop()`, which has stopped by then. The hub now
+  handles them in its `teardown()` as well; an offline test covers that, and a restart on hardware with it has not
+  been tried. By their code, earlier versions waited the same way.
 
 ## Tests
 
