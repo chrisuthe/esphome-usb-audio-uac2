@@ -113,6 +113,18 @@ capture /tmp/ca7_sizes.txt /tmp/stream_new descriptors/0bda_4f25.bin high 44100 
 expect /tmp/ca7_sizes.txt "sizes: 120000 packets in 5000 transfers, 2646000 bytes" "20 bytes: 58500" "24 bytes: 61500"
 echo "ok: CA7 High-Speed 44100 sizes"
 
+# A named alternate setting is streamed as asked, whatever channels and bits are passed
+capture /tmp/alt_ca7.txt /tmp/parse_new descriptors/0bda_4f25.bin high 48000 16 2 2
+expect /tmp/alt_ca7.txt "streaming alt 2, nominal packet 36 bytes"
+[ "$(grep -c 'streaming alt 2, nominal packet 36 bytes' /tmp/alt_ca7.txt)" = 2 ]   || { echo "FAIL: the CA7 does not stream alt 2 on both playback interfaces"; exit 1; }
+capture /tmp/alt_a1.txt /tmp/parse_new descriptors/0cd4_102e.bin full 48000 16 2 1
+expect /tmp/alt_a1.txt "streaming alt 1, nominal packet 192 bytes"
+capture /tmp/alt_rate.txt /tmp/parse_new descriptors/0bda_4f25.bin high 32000 16 2 1
+[ "$(grep -c 'start result: FAILED (0x105)' /tmp/alt_rate.txt)" = 2 ]   || { echo "FAIL: an alt setting without the rate is not refused with ESP_ERR_NOT_FOUND"; exit 1; }
+capture /tmp/alt_range.txt /tmp/parse_new descriptors/0bda_4f25.bin high 48000 16 2 99
+[ "$(grep -c 'start result: FAILED (0x102)' /tmp/alt_range.txt)" = 2 ]   || { echo "FAIL: an alt setting past the last is not refused with ESP_ERR_INVALID_ARG"; exit 1; }
+echo "ok: named alternate setting"
+
 # The driver's playback totals must match what it really took, with and without feedback, at both speeds
 progress() { # TEXT ARGS...
   text=$1; shift

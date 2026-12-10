@@ -44,12 +44,12 @@ static void print_interface(const uac_iface_t *iface)
     }
 }
 
-static void start_stream(uac_iface_t *iface, uint32_t rate, uint8_t bits, uint8_t channels)
+static void start_stream(uac_iface_t *iface, uint32_t rate, uint8_t bits, uint8_t channels, uint8_t alt)
 {
     printf("  start %" PRIu32 " Hz, %d-bit, %d ch:\n", rate, bits, channels);
     iface->state = UAC_INTERFACE_STATE_IDLE;
     iface->ringbuf = (RingbufHandle_t)1;
-    const uac_host_stream_config_t stream_config = {.channels = channels, .bit_resolution = bits, .sample_freq = rate};
+    const uac_host_stream_config_t stream_config = {.channels = channels, .bit_resolution = bits, .sample_freq = rate, .alt_setting = alt};
     esp_err_t err = uac_host_device_start(iface, &stream_config);
     printf("  start result: %s (0x%X)\n", err == ESP_OK ? "OK" : "FAILED", err);
     if (err != ESP_OK) {
@@ -141,7 +141,7 @@ int main(int argc, char **argv)
                     printf("  set volume -30 dB: 0x%X\n", uac_cs_request_set_volume(iface, -30 * 256));
                 }
                 if (argc > 5 && iface->dev_info.type == UAC_STREAM_TX) {
-                    start_stream(iface, atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
+                    start_stream(iface, atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), argc > 6 ? atoi(argv[6]) : 0);
                 }
             }
         }

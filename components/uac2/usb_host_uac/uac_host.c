@@ -3176,9 +3176,13 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
 
     UAC_RETURN_ON_INVALID_ARG(iface);
     UAC_RETURN_ON_INVALID_ARG(iface->parent);
-    UAC_RETURN_ON_FALSE(stream_config->bit_resolution, ESP_ERR_INVALID_ARG, "Invalid bit resolution");
-    UAC_RETURN_ON_FALSE(stream_config->channels, ESP_ERR_INVALID_ARG, "Invalid number of channels");
+    const uint8_t named_alt = stream_config->alt_setting;
+    if (!named_alt) {
+        UAC_RETURN_ON_FALSE(stream_config->bit_resolution, ESP_ERR_INVALID_ARG, "Invalid bit resolution");
+        UAC_RETURN_ON_FALSE(stream_config->channels, ESP_ERR_INVALID_ARG, "Invalid number of channels");
+    }
     UAC_RETURN_ON_FALSE(stream_config->sample_freq, ESP_ERR_INVALID_ARG, "Invalid sample frequency");
+    UAC_RETURN_ON_FALSE(named_alt <= iface->dev_info.iface_alt_num, ESP_ERR_INVALID_ARG, "Invalid alt setting");
 
     // get the mutex first to change the device/interface state
     UAC_RETURN_ON_ERROR(uac_host_interface_try_lock(iface, DEFAULT_CTRL_XFER_TIMEOUT_MS), "Unable to lock UAC Interface");
@@ -3195,8 +3199,12 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
     // if not exist, return error. If exist, claim the interface and prepare transfer
     iface->cur_alt = UINT8_MAX;
     for (int i = 0; i < iface->dev_info.iface_alt_num; i++) {
-        if (iface->iface_alt[i].dev_alt_param.channels == stream_config->channels &&
-                iface->iface_alt[i].dev_alt_param.bit_resolution == stream_config->bit_resolution) {
+        if (named_alt && i != named_alt - 1) {
+            continue;
+        }
+        if (named_alt ? iface->iface_alt[i].dev_alt_param.channels != 0 :
+                (iface->iface_alt[i].dev_alt_param.channels == stream_config->channels &&
+                 iface->iface_alt[i].dev_alt_param.bit_resolution == stream_config->bit_resolution)) {
             // check if the sample frequency is in the list or in the range
             if (iface->iface_alt[i].dev_alt_param.sample_freq_type > 0) {
                 for (int j = 0; j < iface->iface_alt[i].dev_alt_param.sample_freq_type; j++) {
@@ -3237,7 +3245,7 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
     iface->packet_num = CONFIG_UAC_NUM_PACKETS_PER_URB * (iface->packets_per_sec / 1000);
     // Packet size must contain whole audio frames to preserve sample alignment.
     // For non-integer rates (e.g. 44100 Hz), alternate between floor and ceil frame counts.
-    const uint32_t frame_size = (uint32_t)stream_config->channels * stream_subframe_size;
+    const uint32_t frame_size = (uint32_t)iface->iface_alt[iface->cur_alt].dev_alt_param.channels * stream_subframe_size;
     const uint32_t sample_rate = iface->iface_alt[iface->cur_alt].cur_sampling_freq;
     iface->packet_frame_size = frame_size;
     iface->packet_size = (sample_rate / iface->packets_per_sec) * frame_size;

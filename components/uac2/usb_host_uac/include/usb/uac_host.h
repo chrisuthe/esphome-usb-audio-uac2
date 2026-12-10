@@ -188,6 +188,8 @@ typedef struct {
     uint8_t bit_resolution;                              /*!< Audio bit resolution */
     uint32_t sample_freq;                                /*!< Audio sample frequency in Hz. */
     uint16_t flags;                                      /*!< Control flags */
+    uint8_t alt_setting;                                 /*!< Alternate setting to stream, numbered as in uac_host_get_device_alt_param().
+                                                             0 picks one by channels and bit resolution; otherwise those two are ignored. */
 } uac_host_stream_config_t;
 
 /**
