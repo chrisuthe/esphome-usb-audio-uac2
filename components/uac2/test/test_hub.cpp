@@ -77,6 +77,10 @@ static struct FakeDriver {
   std::string trace;
   // Opens of this interface fail
   uint8_t refused{0};
+  // Runs inside uac_host_device_stop(), where the driver waits for its control transfer
+  std::function<void()> while_stopping;
+  // Calls of usb_host_lib_handle_events()
+  int library_events_handled{0};
 } g_driver;
 
 static const FakeInterface *find_interface(uint8_t number) {
@@ -163,7 +167,18 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t handle, const uac_host_
   return g_driver.start_result ? g_driver.start_result(config->alt_setting) : ESP_OK;
 }
 
-esp_err_t uac_host_device_stop(uac_host_device_handle_t handle) { return valid(handle) ? ESP_OK : ESP_ERR_INVALID_ARG; }
+esp_err_t uac_host_device_stop(uac_host_device_handle_t handle) {
+  if (!valid(handle))
+    return ESP_ERR_INVALID_ARG;
+  if (g_driver.while_stopping)
+    g_driver.while_stopping();
+  return ESP_OK;
+}
+esp_err_t usb_host_lib_handle_events(TickType_t timeout_ticks, uint32_t *event_flags_ret) {
+  g_driver.library_events_handled++;
+  *event_flags_ret = 0;
+  return ESP_OK;
+}
 esp_err_t uac_host_device_suspend(uac_host_device_handle_t handle) {
   return valid(handle) ? ESP_OK : ESP_ERR_INVALID_ARG;
 }
@@ -1255,6 +1270,42 @@ static void test_sensor_set_up_after_the_output_opened() {
   f.done();
 }
 
+// A restart while a stream runs. Its stop is a control transfer, which finishes only once the USB host library's
+// events are handled, and usb_host's loop(), which handles them, has stopped.
+static void test_teardown_while_a_stream_runs() {
+  Fixture f("teardown while a stream runs", {{3, false, SPEAKER_TERMINAL, {alt(2, 2, 16)}}});
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  f.speaker.resume();
+  pump(f.hub);
+  if (!f.speaker.running)
+    fail("the stream does not run");
+  // The main loop's side while the worker waits in the driver: one teardown() each millisecond
+  g_driver.while_stopping = [&f]() {
+    const int handled = g_driver.library_events_handled;
+    for (int ms = 0; g_driver.library_events_handled == handled; ms++) {
+      if (ms == 1000)
+        fail("nothing handled the USB host library's events for 1000 ms, so the stream's stop could not finish");
+      if (f.hub.teardown())
+        fail("teardown() returned true while the worker was stopping the stream");
+      g_time_ms++;
+    }
+  };
+  bool done = false;
+  for (int ms = 0; ms < 1000 && !done; ms++) {
+    done = f.hub.teardown();
+    while (f.hub.run_one_op()) {
+    }
+    g_time_ms++;
+  }
+  if (!done)
+    fail("teardown() did not finish within 1000 ms");
+  if (g_driver.open_handles != 0)
+    fail("%d handles stay open after teardown()", g_driver.open_handles);
+  printf("ok: %s\n", g_test);
+}
+
 int main() {
   test_default_output();
   test_dump_without_a_device();
@@ -1300,6 +1351,7 @@ int main() {
   test_switch_from_the_listener_after_a_failed_open();
   test_sensor_follows_the_outputs();
   test_sensor_set_up_after_the_output_opened();
+  test_teardown_while_a_stream_runs();
   printf("PASS\n");
   return 0;
 }

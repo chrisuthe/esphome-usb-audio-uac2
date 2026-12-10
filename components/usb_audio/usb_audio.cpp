@@ -14,6 +14,7 @@
 
 extern "C" {
 #include "esp_err.h"
+#include "usb/usb_host.h"
 }
 
 namespace esphome::usb_audio {
@@ -190,6 +191,10 @@ bool USBAudioComponent::teardown() {
   if (this->event_queue_ == nullptr) {
     return true;
   }
+  // usb_host's loop() has stopped, and the stop of a running stream is a control transfer that completes only when the
+  // USB host library's events are handled.
+  uint32_t event_flags;
+  usb_host_lib_handle_events(0, &event_flags);
   // Stop the platforms first, then let the worker close each device once its platform is idle. Without outputs nothing
   // is opened again.
   this->clear_outputs_();
