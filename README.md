@@ -35,9 +35,11 @@ The aim is for this repository to become unnecessary: its parts are being offere
   with the format set in the configuration.
 - **The output selector** was built into the firmware and started, and it showed as an entity with the iFi, a DAC
   with one output, attached; the iFi went on playing. On the board's web server, with a DAC with one output
-  attached, the text sensor showed `interface 1 (speakers)` and the select showed `Automatic`. Switching between a
-  device's outputs with the selector while it plays, and its choice over a restart, have not been run on hardware
-  yet.
+  attached, the text sensor showed `interface 1 (speakers)` and the select showed `Automatic`. On the CA7 the select
+  was changed twice while music played, between Speakers and Automatic: each time the sound moved to the other
+  output after a short gap, with no skipped or failed packet in the log, and the text sensor followed. With Speakers
+  chosen, the choice survived a restart. No other device with several outputs has been run with the selector, and
+  Line out and Digital out have not been chosen on a device that has them.
 - **Not run on hardware:** the ESP32-P4, Full-Speed ports (ESP32-S2, ESP32-S3), ESP-IDF 5.x, devices behind a hub,
   and the formats listed as untested under [Formats tested](#formats-tested).
   [minimal.yaml](examples/minimal.yaml) compiles for the ESP32-P4 and the ESP32-S3 with ESP-IDF 5.5.6, which is all
@@ -306,9 +308,13 @@ these changes:
 - The caller can name the alternate setting to stream (`alt_setting` in `uac_host_stream_config_t`), and the driver
   reports the type of the terminal an interface is wired to (`terminal_type` in `uac_host_dev_info_t`), such as
   headphones or speakers. The original only matches a setting by channels, bit resolution and rate.
-- A setting that cannot be streamed (for example an encoded format, a format type other than I, no data endpoint, a
-  descriptor too short for its fields) is skipped with a warning, and a broken descriptor is rejected or skipped
-  instead of stopping the board or being read past.
+- A setting that cannot be streamed is kept with no channels, so it is never streamed: one without a data endpoint
+  in its interface's direction, in UAC 1.0 one with an encoded format, a format type other than I or a descriptor
+  too short for its fields, and in UAC 2.0 one that is not Type I PCM or whose general descriptor is too short. The
+  UAC 1.0 and endpoint cases log a warning; the UAC 2.0 ones do not. A broken AudioControl header, or an interface
+  without setting 0, is rejected; units, terminals and class-specific descriptors that do not fit their descriptor
+  or block are not read. The offline tests replay descriptors broken on purpose under AddressSanitizer, and none of
+  them stops the driver copy or makes it read outside the configuration descriptor.
 - Playback transfers are sized for the stream, not for the endpoint's largest packet. A DAC whose endpoint allows
   large packets (the Modi+: 512 bytes for packets of about 24) took about 74 KB of internal memory for six transfers
   and could fail to start; now it takes under 5 KB. Recording transfers keep the endpoint's packet size.
