@@ -32,11 +32,9 @@ usb_audio:
 uac2:
 
 speaker:
-  # The device must offer this exact format; on a mismatch the log lists the formats it does offer
+  # 48000 Hz, 16-bit, stereo unless set. The device must offer the rate; for the sample size and channel count the hub
+  # takes the device's nearest setting, and the speaker converts to it
   - platform: usb_audio
-    sample_rate: 48000
-    bits_per_sample: 16bit
-    num_channels: 2
 
 microphone:
   - platform: usb_audio
