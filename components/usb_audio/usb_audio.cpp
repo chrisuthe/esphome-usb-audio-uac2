@@ -179,7 +179,7 @@ void USBAudioComponent::dump_config() {
     const SpeakerOutput &out = this->outputs_[i];
     if (out.probed && out.output.alt == 0 && out.cannot_play == CannotPlay::NONE) {
       // Its probe could not open it or read its settings
-      ESP_LOGW(TAG, "Speaker interface %u could not be read when it was plugged in", out.output.iface);
+      ESP_LOGW(TAG, "Speaker interface %u could not be read", out.output.iface);
     } else {
       this->warn_cannot_play_(out.output.iface, out);
     }

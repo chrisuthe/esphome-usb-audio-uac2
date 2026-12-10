@@ -403,6 +403,11 @@ static void expect_logged(const std::string &lines, const char *level, const std
     fail("no %s line says \"%s\"; the %s lines were:\n%s", level, text.c_str(), level, lines.c_str());
 }
 
+static void expect_outputs(Fixture &f, const char *calls) {
+  if (f.outputs != calls)
+    fail("the output listener heard \"%s\", \"%s\" was expected", f.outputs.c_str(), calls);
+}
+
 static void dump_config(Fixture &f) {
   clear_log();
   f.hub.dump_config();
@@ -639,6 +644,8 @@ static void test_setting_dropped() {
     fail("interface %u was started, 4 was expected", g_driver.last_start_iface);
   if (!f.speaker.running)
     fail("the platform was not told the stream runs");
+  // Closed and opened again, the output is heard of once
+  expect_outputs(f, "4 headphones;");
   f.done();
 }
 
@@ -864,7 +871,30 @@ static void test_not_read_in_the_dump() {
   expect_warning("Failed to open Speaker interface 3: ");
   dump_config(f);
   expect_logged(host_log_config, "CONFIG", "Device connected: UNKNOWN\n");
-  expect_warning("Speaker interface 3 could not be read when it was plugged in\n");
+  expect_warning("Speaker interface 3 could not be read\n");
+  if (warnings() != 1)
+    fail("the config dump logged %d WARNINGs, 1 was expected:\n%s", warnings(), host_log_warnings.c_str());
+  f.done();
+}
+
+// Read at plug-in, but not again after a setting was dropped
+static void test_not_read_again_in_the_dump() {
+  Fixture f("not read again, in the dump", {{3, false, SPEAKER_TERMINAL, {alt(2, 2, 16)}}});
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 3, 1);
+  g_driver.start_result = [](uint8_t alt) { return ESP_ERR_NOT_SUPPORTED; };
+  g_driver.refused = 3;
+  for (int i = 0; i < 2; i++) {
+    f.speaker.resume();
+    pump(f.hub);
+  }
+  expect_open(f, 0, 0);
+  expect_warning("Failed to open Speaker interface 3: ");
+  dump_config(f);
+  expect_logged(host_log_config, "CONFIG", "Device connected: UNKNOWN\n");
+  expect_warning("Speaker interface 3 could not be read\n");
   if (warnings() != 1)
     fail("the config dump logged %d WARNINGs, 1 was expected:\n%s", warnings(), host_log_warnings.c_str());
   f.done();
@@ -1042,11 +1072,6 @@ static void test_microphone_resolution() {
     expect_warning("24-bit microphone audio is narrowed to 16-bit");
     f.done();
   }
-}
-
-static void expect_outputs(Fixture &f, const char *calls) {
-  if (f.outputs != calls)
-    fail("the output listener heard \"%s\", \"%s\" was expected", f.outputs.c_str(), calls);
 }
 
 // iface -1: none is open
@@ -1254,6 +1279,7 @@ int main() {
   test_nothing_starts_in_the_dump();
   test_format_missing_in_the_dump();
   test_not_read_in_the_dump();
+  test_not_read_again_in_the_dump();
   test_choice_in_the_dump();
   test_narrowing_is_said();
   test_narrowing_in_the_dump();

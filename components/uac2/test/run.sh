@@ -88,7 +88,7 @@ echo "ok: a type II FORMAT_TYPE descriptor is not read as Type I"
 
 # A Feature Unit that claims controls of 0 bytes must be skipped, not divided by. The input is the webcam's
 # descriptor with that one byte changed.
-/tmp/parse_new descriptors/046d_085b_fu_control_size_0.bin full > /tmp/fu_zero.txt 2>&1 \
+ASAN_OPTIONS=detect_leaks=0 /tmp/parse_asan descriptors/046d_085b_fu_control_size_0.bin full > /tmp/fu_zero.txt 2>&1 \
   || { echo "FAIL: a Feature Unit with bControlSize 0 stops the driver copy (exit $?)"; exit 1; }
 grep -q -F "Invalid Feature Unit descriptor" /tmp/fu_zero.txt && grep -q "feature unit 0 vol 0x00 mute 0x00" /tmp/fu_zero.txt \
   || { echo "FAIL: a Feature Unit with bControlSize 0 is not skipped"; exit 1; }
