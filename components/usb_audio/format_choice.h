@@ -56,8 +56,9 @@ inline uint8_t choose_alt(const uac_host_dev_alt_param_t *alts, uint8_t count, u
       continue;
     if (alt.channels != 1 && alt.channels != 2)
       continue;
-    // 8-bit USB PCM is unsigned and nothing converts it, so only an 8-bit wish meets it
-    const bool eight = alt.subframe_size == 1 && alt.bit_resolution == 8;
+    // 8-bit USB PCM is unsigned and nothing converts it or its channel count, so only an 8-bit wish with the same
+    // channel count meets it
+    const bool eight = alt.subframe_size == 1 && alt.bit_resolution == 8 && alt.channels == channels;
     if (bits == 8 ? !eight : (alt.subframe_size < 2 || alt.subframe_size > 4))
       continue;
     if (!alt_offers_rate(alt, sample_rate))

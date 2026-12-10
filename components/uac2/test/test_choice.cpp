@@ -70,6 +70,8 @@ static void test_alts() {
   alt_case("alt: 8-bit not for 16", {alt(2, 1, 8)}, 48000, 16, 2, 0);
   alt_case("alt: 8-bit for 8", {alt(2, 1, 8)}, 48000, 8, 2, 1);
   alt_case("alt: 8-bit wish, 16-bit device", {s16}, 48000, 8, 2, 0);
+  alt_case("alt: 8-bit wish, other channel count", {alt(2, 1, 8)}, 48000, 8, 1, 0);
+  alt_case("alt: 8-bit wish, other channel count, mono setting", {alt(1, 1, 8)}, 48000, 8, 2, 0);
 
   const auto none = alt(0, 0, 0);
   std::vector<uac_host_dev_alt_param_t> many(32, none);
