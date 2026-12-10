@@ -310,6 +310,12 @@ static uac_host_dev_alt_param_t alt(uint8_t channels, uint8_t subframe, uint8_t 
 static constexpr uint16_t SPEAKER_TERMINAL = 0x0301;
 static constexpr uint16_t HEADPHONES_TERMINAL = 0x0302;
 
+static void clear_log() {
+  host_log_warnings.clear();
+  host_log_info.clear();
+  host_log_config.clear();
+}
+
 // CA7-like: speakers and headphones, each with settings 1: 2ch S2 R16, 2: 2ch S3 R24, 3: 2ch S2 R16
 static std::vector<FakeInterface> device_a() {
   const std::vector<uac_host_dev_alt_param_t> alts = {alt(2, 2, 16), alt(2, 3, 24), alt(2, 2, 16)};
@@ -327,7 +333,7 @@ struct Fixture {
     g_test = name;
     g_driver = {};
     g_driver.interfaces = std::move(interfaces);
-    host_log_warnings.clear();
+    clear_log();
     this->hub.register_speaker(&this->speaker);
     this->hub.register_microphone(&this->microphone);
     this->hub.add_on_output_callback([this](int iface, OutputKind kind) {
@@ -387,6 +393,32 @@ static void expect_warning(const char *text) {
     fail("no WARNING says \"%s\"; the warnings were:\n%s", text, host_log_warnings.c_str());
 }
 
+// `lines`: those of one level, as host_log_config
+static void expect_logged(const std::string &lines, const char *level, const std::string &text) {
+  if (lines.find(text) == std::string::npos)
+    fail("no %s line says \"%s\"; the %s lines were:\n%s", level, text.c_str(), level, lines.c_str());
+}
+
+static void dump_config(Fixture &f) {
+  clear_log();
+  f.hub.dump_config();
+}
+
+// Each WARNING, logged since the case began, is said again by the config dump in the same words
+static void expect_said_again(Fixture &f, std::initializer_list<const char *> texts) {
+  for (const char *text : texts)
+    expect_warning(text);
+  dump_config(f);
+  for (const char *text : texts)
+    expect_warning(text);
+}
+
+static void expect_dump_without_warnings(Fixture &f) {
+  dump_config(f);
+  if (!host_log_warnings.empty())
+    fail("the config dump logged WARNINGs:\n%s", host_log_warnings.c_str());
+}
+
 static void test_default_output() {
   Fixture f("default output", device_a());
   f.setup();
@@ -394,8 +426,49 @@ static void test_default_output() {
   pump(f.hub);
   expect_open(f, 4, 1);
   expect_told(f, 16, 2, 48000);
-  f.hub.dump_config();
+  const char *lines[] = {
+      "Speaker: interface 4 (headphones), setting 1: 48000 Hz, 16-bit, 2 channels",
+      "This output also offers 24-bit and 44100, 96000 Hz; set bits_per_sample or sample_rate on the usb_audio speaker "
+      "to use them",
+      "Other outputs: interface 3 (speakers)",
+  };
+  std::string at_plug_in, in_dump;
+  for (const char *line : lines) {
+    at_plug_in += std::string(line) + "\n";
+    in_dump += "  " + std::string(line) + "\n";
+  }
+  expect_logged(host_log_info, "INFO", at_plug_in);
+  expect_dump_without_warnings(f);
+  expect_logged(host_log_config, "CONFIG", in_dump);
   f.done();
+}
+
+static void test_dump_without_a_device() {
+  {
+    Fixture f("dump without a device", device_a());
+    f.hub.set_preferred_speaker_interface(9);
+    f.speaker.configured = audio::AudioStreamInfo(24, 2, 48000);
+    f.setup();
+    f.hub.set_output_preference(OutputKind::LINE_OUT);
+    pump(f.hub);
+    expect_dump_without_warnings(f);
+    expect_logged(host_log_config, "CONFIG", "Device connected: NO\n");
+    if (host_log_config.find("Speaker:") != std::string::npos)
+      fail("the config dump names an output:\n%s", host_log_config.c_str());
+    f.done();
+  }
+  {
+    Fixture f("dump without a device", {{3, false, SPEAKER_TERMINAL, {alt(1, 2, 16)}}});
+    f.setup();
+    f.announce_all();
+    pump(f.hub);
+    expect_open(f, 3, 1);
+    unplug();
+    pump(f.hub);
+    expect_dump_without_warnings(f);
+    expect_logged(host_log_config, "CONFIG", "Device connected: NO\n");
+    f.done();
+  }
 }
 
 static void test_late_second_output() {
@@ -724,6 +797,125 @@ static void test_rate_missing() {
   f.done();
 }
 
+// Plugged in before the network log is up, the device that cannot play says why in the config dump
+static void test_rate_missing_at_boot() {
+  Fixture f("rate missing, attached at boot", {{3, false, SPEAKER_TERMINAL, {alt(2, 2, 16, {44100})}}});
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  dump_config(f);
+  expect_logged(host_log_config, "CONFIG", "Device connected: YES\n");
+  expect_warning("Speaker interface 3 does not offer 48000 Hz, only 44100 Hz; the speaker, resampler and media "
+                 "pipeline need the same rate\n");
+  // The settings were listed at plug-in
+  if (!host_log_info.empty())
+    fail("the config dump logged at INFO:\n%s", host_log_info.c_str());
+  f.done();
+}
+
+static void test_nothing_starts_in_the_dump() {
+  Fixture f("nothing starts, in the dump", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  g_driver.start_result = [](uint8_t alt) { return ESP_ERR_NOT_SUPPORTED; };
+  for (int i = 0; i < 7; i++) {
+    f.speaker.resume();
+    pump(f.hub);
+  }
+  expect_open(f, 0, 0);
+  expect_said_again(f, {"Speaker interface 3 has no setting left that starts\n",
+                        "Speaker interface 4 has no setting left that starts\n"});
+  expect_logged(host_log_config, "CONFIG", "Device connected: YES\n");
+  f.done();
+}
+
+static void test_format_missing_in_the_dump() {
+  Fixture f("format missing, in the dump", {{3, false, SPEAKER_TERMINAL, {alt(6, 2, 16)}}});
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_said_again(f, {"Speaker interface 3 does not support requested format (channels=2 bits=16 sample_rate=48000 "
+                        "Hz)\n"});
+  expect_logged(host_log_config, "CONFIG", "Device connected: YES\n");
+  f.done();
+}
+
+// The selector's kind and speaker_interface, while the output in use is another
+static void test_choice_in_the_dump() {
+  {
+    Fixture f("kind and speaker_interface missing, in the dump", device_a());
+    f.hub.set_preferred_speaker_interface(9);
+    f.setup();
+    f.hub.set_output_preference(OutputKind::LINE_OUT);
+    f.announce_all();
+    pump(f.hub);
+    expect_open(f, 4, 1);
+    expect_said_again(f, {
+                             "No usable line out on this device; using interface 4 (headphones)\n",
+                             "speaker_interface 9 is not a usable output of this device; using interface 4 "
+                             "(headphones)\n",
+                         });
+    // The kind is met now, and outranks speaker_interface
+    f.hub.set_output_preference(OutputKind::HEADPHONES);
+    pump(f.hub);
+    expect_open(f, 4, 1);
+    expect_dump_without_warnings(f);
+    f.done();
+  }
+  {
+    Fixture f("kind and speaker_interface met, in the dump", device_a());
+    f.hub.set_preferred_speaker_interface(3);
+    f.setup();
+    f.hub.set_output_preference(OutputKind::SPEAKERS);
+    f.announce_all();
+    pump(f.hub);
+    expect_open(f, 3, 1);
+    expect_dump_without_warnings(f);
+    f.done();
+  }
+}
+
+static void test_narrowing_in_the_dump() {
+  {
+    Fixture f("narrowing, in the dump", {{3, false, SPEAKER_TERMINAL, {alt(2, 2, 16)}}});
+    f.speaker.configured = audio::AudioStreamInfo(24, 2, 48000);
+    f.setup();
+    f.announce_all();
+    pump(f.hub);
+    expect_said_again(f, {"24-bit audio is sent as 16-bit\n"});
+    f.done();
+  }
+  {
+    Fixture f("no narrowing, in the dump", device_a());
+    f.speaker.configured = audio::AudioStreamInfo(24, 2, 48000);
+    f.setup();
+    f.announce_all();
+    pump(f.hub);
+    expect_dump_without_warnings(f);
+    f.done();
+  }
+}
+
+static void test_mixing_down_in_the_dump() {
+  {
+    Fixture f("mixing down, in the dump", {{3, false, SPEAKER_TERMINAL, {alt(1, 2, 16)}}});
+    f.setup();
+    f.announce_all();
+    pump(f.hub);
+    expect_said_again(f, {"Stereo audio is mixed down to mono\n"});
+    f.done();
+  }
+  {
+    Fixture f("no mixing down, in the dump", {{3, false, SPEAKER_TERMINAL, {alt(2, 2, 16)}}});
+    f.setup();
+    f.announce_all();
+    pump(f.hub);
+    expect_dump_without_warnings(f);
+    f.done();
+  }
+}
+
 static void test_narrowing_is_said() {
   Fixture f("narrowing is said", {{3, false, SPEAKER_TERMINAL, {alt(2, 2, 16)}}});
   f.speaker.configured = audio::AudioStreamInfo(24, 2, 48000);
@@ -1011,6 +1203,7 @@ static void test_sensor_set_up_after_the_output_opened() {
 
 int main() {
   test_default_output();
+  test_dump_without_a_device();
   test_late_second_output();
   test_config_line();
   test_config_line_absent();
@@ -1028,8 +1221,14 @@ int main() {
   test_switch_waits_for_the_platform();
   test_unplug_while_closing_or_probing();
   test_rate_missing();
+  test_rate_missing_at_boot();
+  test_nothing_starts_in_the_dump();
+  test_format_missing_in_the_dump();
+  test_choice_in_the_dump();
   test_narrowing_is_said();
+  test_narrowing_in_the_dump();
   test_mixing_down_is_said();
+  test_mixing_down_in_the_dump();
   test_microphone();
   test_microphone_rate_missing();
   test_microphone_narrowed();

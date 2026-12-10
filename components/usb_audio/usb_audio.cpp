@@ -74,19 +74,20 @@ static uint8_t discrete_rate_count(const uac_host_dev_alt_param_t &alt) {
   return std::min<uint8_t>(alt.sample_freq_type, UAC_FREQ_NUM_MAX);
 }
 
-// True when no setting offers sample_rate but others are offered; `rates` then lists those, as "44100, 96000".
+// True when no setting offers sample_rate but others are offered.
 static bool rate_missing(const uac_host_dev_alt_param_t *alts, uint8_t count, uint32_t sample_rate,
-                         const Offers &offers, char *rates, size_t size) {
-  if (offers.rate_count == 0 || std::any_of(alts, alts + count, [sample_rate](const uac_host_dev_alt_param_t &alt) {
-        return alt_offers_rate(alt, sample_rate);
-      })) {
-    return false;
-  }
+                         const Offers &offers) {
+  return offers.rate_count > 0 && std::none_of(alts, alts + count, [sample_rate](const uac_host_dev_alt_param_t &alt) {
+           return alt_offers_rate(alt, sample_rate);
+         });
+}
+
+// The offered rates, as "44100, 96000".
+static void list_rates(const Offers &offers, char *rates, size_t size) {
   size_t pos = 0;
   for (uint8_t i = 0; i < offers.rate_count; i++) {
     append(rates, size, pos, "%s%" PRIu32, i > 0 ? ", " : "", offers.rates[i]);
   }
-  return true;
 }
 
 void USBAudioComponent::setup() {
@@ -157,10 +158,20 @@ void USBAudioComponent::dump_config() {
                 "  Device connected: %s\n"
                 "  Speaker registered: %s\n"
                 "  Microphone registered: %s",
-                YESNO(speaker.handle.load() != nullptr || microphone.handle.load() != nullptr),
+                YESNO(speaker.handle.load() != nullptr || microphone.handle.load() != nullptr ||
+                      this->output_count_ > 0),
                 YESNO(speaker.platform != nullptr), YESNO(microphone.platform != nullptr));
+  // Lines logged at plug-in during boot are gone before the network log is up
   if (speaker.handle.load() != nullptr) {
     this->log_speaker_output_(true);
+    if (const int index = this->output_index_(speaker.iface); index >= 0) {
+      this->warn_choice_(this->outputs_[index].output);
+      this->warn_conversion_(this->outputs_[index]);
+    }
+    return;
+  }
+  for (uint8_t i = 0; i < this->output_count_; i++) {
+    this->warn_cannot_play_(this->outputs_[i].output.iface, this->outputs_[i]);
   }
 }
 
@@ -481,15 +492,7 @@ void USBAudioComponent::choose_speaker_() {
   const Output &use = outputs[chosen];
   if (this->say_choice_) {
     this->say_choice_ = false;
-    const bool kind_met = this->selector_ != OutputKind::AUTOMATIC && use.kind == this->selector_;
-    if (this->selector_ != OutputKind::AUTOMATIC && !kind_met) {
-      ESP_LOGW(TAG, "No usable %s on this device; using interface %u (%s)", LOG_STR_ARG(kind_name(this->selector_)),
-               use.iface, LOG_STR_ARG(kind_name(use.kind)));
-    }
-    if (!kind_met && this->preferred_iface_ >= 0 && use.iface != this->preferred_iface_) {
-      ESP_LOGW(TAG, "speaker_interface %d is not a usable output of this device; using interface %u (%s)",
-               this->preferred_iface_, use.iface, LOG_STR_ARG(kind_name(use.kind)));
-    }
+    this->warn_choice_(use);
   }
   if (open || ep.open_failed) {
     // A failed open is tried again by the next resume().
@@ -518,6 +521,7 @@ void USBAudioComponent::on_probed_(const USBAudioEvent &event) {
     SpeakerOutput &out = this->outputs_[index];
     // An output that cannot be opened cannot play.
     out.output.alt = event.ok ? this->probe_result_.output.alt : 0;
+    out.cannot_play = event.ok ? this->probe_result_.cannot_play : CannotPlay::NONE;
     if (event.ok) {
       out.output.kind = this->probe_result_.output.kind;
       out.bits = this->probe_result_.bits;
@@ -596,6 +600,55 @@ void USBAudioComponent::log_speaker_output_(bool config) {
       }
     }
     say(line);
+  }
+}
+
+void USBAudioComponent::warn_choice_(const Output &use) {
+  const bool kind_met = this->selector_ != OutputKind::AUTOMATIC && use.kind == this->selector_;
+  if (this->selector_ != OutputKind::AUTOMATIC && !kind_met) {
+    ESP_LOGW(TAG, "No usable %s on this device; using interface %u (%s)", LOG_STR_ARG(kind_name(this->selector_)),
+             use.iface, LOG_STR_ARG(kind_name(use.kind)));
+  }
+  if (!kind_met && this->preferred_iface_ >= 0 && use.iface != this->preferred_iface_) {
+    ESP_LOGW(TAG, "speaker_interface %d is not a usable output of this device; using interface %u (%s)",
+             this->preferred_iface_, use.iface, LOG_STR_ARG(kind_name(use.kind)));
+  }
+}
+
+void USBAudioComponent::warn_conversion_(const SpeakerOutput &out) {
+  const audio::AudioStreamInfo configured =
+      this->endpoint_(Endpoint::SPEAKER).platform->get_configured_stream_info();
+  if (out.bits < configured.get_bits_per_sample()) {
+    ESP_LOGW(TAG, "%u-bit audio is sent as %u-bit", configured.get_bits_per_sample(), out.bits);
+  }
+  if (out.channels < configured.get_channels()) {
+    ESP_LOGW(TAG, "Stereo audio is mixed down to mono");
+  }
+}
+
+void USBAudioComponent::warn_cannot_play_(uint8_t iface, const SpeakerOutput &out) {
+  const audio::AudioStreamInfo info = this->endpoint_(Endpoint::SPEAKER).platform->get_configured_stream_info();
+  switch (out.cannot_play) {
+    case CannotPlay::RATE_MISSING: {
+      char rates[96];
+      list_rates(out.offers, rates, sizeof(rates));
+      ESP_LOGW(TAG,
+               "Speaker interface %u does not offer %" PRIu32 " Hz, only %s Hz; the speaker, resampler and media "
+               "pipeline need the same rate",
+               iface, info.get_sample_rate(), rates);
+      break;
+    }
+    case CannotPlay::NOTHING_STARTS:
+      ESP_LOGW(TAG, "Speaker interface %u has no setting left that starts", iface);
+      break;
+    case CannotPlay::FORMAT_MISSING:
+      ESP_LOGW(TAG,
+               "Speaker interface %u does not support requested format (channels=%u bits=%u sample_rate=%" PRIu32
+               " Hz)",
+               iface, info.get_channels(), info.get_bits_per_sample(), info.get_sample_rate());
+      break;
+    case CannotPlay::NONE:
+      break;
   }
 }
 
@@ -694,14 +747,10 @@ void USBAudioComponent::on_opened_(const USBAudioEvent &event) {
     this->log_speaker_output_(false);
     const audio::AudioStreamInfo configured = ep.platform->get_configured_stream_info();
     const SpeakerOutput &out = this->outputs_[index];
-    if (out.bits < configured.get_bits_per_sample()) {
-      ESP_LOGW(TAG, "%u-bit audio is sent as %u-bit", configured.get_bits_per_sample(), out.bits);
-    } else if (out.bits > configured.get_bits_per_sample()) {
+    if (out.bits > configured.get_bits_per_sample()) {
       ESP_LOGI(TAG, "%u-bit audio is sent as %u-bit", configured.get_bits_per_sample(), out.bits);
     }
-    if (out.channels < configured.get_channels()) {
-      ESP_LOGW(TAG, "Stereo audio is mixed down to mono");
-    }
+    this->warn_conversion_(out);
     // The selector or the list may have changed while it opened.
     this->choose_speaker_();
     if (ep.handle.load() == nullptr) {
@@ -1172,8 +1221,9 @@ bool USBAudioComponent::populate_stream_config_(uac_host_device_handle_t handle,
 
   result.rejected = true;
   const Offers offers = other_offers(alts, count, sample_rate, info.get_bits_per_sample());
-  char rates[96];
-  if (rate_missing(alts, count, sample_rate, offers, rates, sizeof(rates))) {
+  if (rate_missing(alts, count, sample_rate, offers)) {
+    char rates[96];
+    list_rates(offers, rates, sizeof(rates));
     ESP_LOGW(TAG, "Microphone interface %u does not offer %" PRIu32 " Hz, only %s Hz", dev_info.iface_num, sample_rate,
              rates);
   } else {
@@ -1214,23 +1264,19 @@ bool USBAudioComponent::probe_output_(uac_host_device_handle_t handle, uint32_t 
   out.bits = out.output.alt != 0 ? alts[out.output.alt - 1].subframe_size * 8 : 0;
   out.channels = out.output.alt != 0 ? alts[out.output.alt - 1].channels : 0;
   out.offers = other_offers(alts, count, sample_rate, info.get_bits_per_sample());
+  out.cannot_play = CannotPlay::NONE;
   if (out.output.alt != 0) {
     return true;
   }
 
-  char rates[96];
-  if (rate_missing(alts, count, sample_rate, out.offers, rates, sizeof(rates))) {
-    ESP_LOGW(TAG,
-             "Speaker interface %u does not offer %" PRIu32 " Hz, only %s Hz; the speaker, resampler and media "
-             "pipeline need the same rate",
-             dev_info.iface_num, sample_rate, rates);
+  if (rate_missing(alts, count, sample_rate, out.offers)) {
+    out.cannot_play = CannotPlay::RATE_MISSING;
   } else if (dropped != 0) {
-    ESP_LOGW(TAG, "Speaker interface %u has no setting left that starts", dev_info.iface_num);
+    out.cannot_play = CannotPlay::NOTHING_STARTS;
   } else {
-    ESP_LOGW(TAG,
-             "Speaker interface %u does not support requested format (channels=%u bits=%u sample_rate=%" PRIu32 " Hz)",
-             dev_info.iface_num, info.get_channels(), info.get_bits_per_sample(), sample_rate);
+    out.cannot_play = CannotPlay::FORMAT_MISSING;
   }
+  this->warn_cannot_play_(dev_info.iface_num, out);
   this->log_settings_(handle, dev_info.iface_alt_num);
   return true;
 }

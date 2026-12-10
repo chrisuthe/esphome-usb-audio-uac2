@@ -144,6 +144,9 @@ class USBAudioComponent : public Component {
   // The settings of an interface that choose_alt() looks at.
   static constexpr uint8_t MAX_SETTINGS = 31;
 
+  /// Why a probed output has no setting that can play; NONE when it has one or its probe failed.
+  enum class CannotPlay : uint8_t { NONE, RATE_MISSING, NOTHING_STARTS, FORMAT_MISSING };
+
   /// A playback interface of the connected device, as its last probe found it.
   struct SpeakerOutput {
     // The chosen setting is 0 when none can play.
@@ -152,6 +155,7 @@ class USBAudioComponent : public Component {
     uint8_t bits{0};
     uint8_t channels{0};
     bool probed{false};
+    CannotPlay cannot_play{CannotPlay::NONE};
     Offers offers{};
     // Bit n: setting n failed to start for good on this connection.
     uint32_t dropped{0};
@@ -254,6 +258,13 @@ class USBAudioComponent : public Component {
   void drop_setting_();
   /// The open output, its setting and what else the device offers; at INFO, or in the config dump.
   void log_speaker_output_(bool config);
+  // The WARNINGs that say what is lost or why nothing plays; when it happens, and again in the config dump.
+  /// The selector's kind or speaker_interface is not usable, and `use` is played on instead.
+  void warn_choice_(const Output &use);
+  /// The open output's setting is narrower, or has fewer channels, than the configured format.
+  void warn_conversion_(const SpeakerOutput &out);
+  /// Why this output cannot play.
+  void warn_cannot_play_(uint8_t iface, const SpeakerOutput &out);
   /// Tell the listeners the output open for playback, iface -1 for none, unless it is what they heard last. Called last,
   /// as a listener may change the selector.
   void report_output_(int iface, OutputKind kind);
