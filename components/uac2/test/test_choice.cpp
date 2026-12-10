@@ -202,6 +202,7 @@ static void test_descriptors() {
   w = {};
   w.bits = 24;
   desc_case("a1: 24-bit", "descriptors/0cd4_102e.bin", false, w, 2, 1, 2, 2);
+  desc_case("startech: automatic", "descriptors/0d8c_0102.bin", false, {}, 1, 2, 2, 2);
 
   const char *webcam = "descriptors/046d_085b.bin";
   desc_case("webcam: no output", webcam, false, {}, -1, 0);

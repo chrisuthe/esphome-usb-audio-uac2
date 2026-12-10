@@ -47,6 +47,9 @@ replay modi_high_48000 descriptors/30be_100c.bin high 48000 16 2
 replay modi_full_48000 descriptors/30be_100c.bin full 48000 16 2
 replay realtek_high_48000 descriptors/0b05_1b9b.bin high 48000 16 2
 replay webcam_full descriptors/046d_085b.bin full
+# StarTech: the driver's own pick is the last match (setting 5, which this card mislabels: 96 kHz listed as 48 kHz); the hub names setting 2
+replay startech_full_48000 descriptors/0d8c_0102.bin full 48000 16 2
+replay startech_full_48000_alt2 descriptors/0d8c_0102.bin full 48000 16 2 2
 replay a1_full descriptors/0cd4_102e.bin full
 
 # The terminal type each interface is wired to, read from the descriptors by hand
@@ -60,6 +63,7 @@ check_terminal_types modi_high_48000 0x0301
 check_terminal_types realtek_high_48000 0x0601 0x0603 0x0201 0x0301 0x0302 0x0605
 check_terminal_types webcam_full 0x0201
 check_terminal_types a1_full 0x0203 0x0301
+check_terminal_types startech_full_48000 0x0301 0x0201
 echo "ok: terminal types"
 
 # A UAC 1.0 device must come out of the driver copy exactly as it does out of the original
