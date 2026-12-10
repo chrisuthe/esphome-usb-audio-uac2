@@ -216,6 +216,11 @@ static void test_descriptors() {
   check("webcam: capture 16000 Hz mono", choose_alt(mic->alts, mic->info.iface_alt_num, 16000, 16, 1, 0), 1);
   check("webcam: capture setting is 2 channels", mic->alts[0].channels, 2);
   check("webcam: capture 48000 Hz", choose_alt(mic->alts, mic->info.iface_alt_num, 48000, 16, 1, 0), 0);
+  const int startech = load_descriptor("descriptors/0d8c_0102.bin", false, g_ifaces, 8);
+  const desc_iface *capture = find(startech, 2);
+  if (!capture || capture->info.type != UAC_STREAM_RX)
+    fail("the StarTech's interface 2 is not a capture interface");
+  check("startech: capture 48000 Hz", choose_alt(capture->alts, capture->info.iface_alt_num, 48000, 16, 2, 0), 1);
   desc_case("a1 with an encoded setting: no output", "descriptors/0cd4_102e_ac3_tag.bin", false, {}, -1, 0);
 }
 

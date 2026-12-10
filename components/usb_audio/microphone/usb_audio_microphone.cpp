@@ -2,10 +2,12 @@
 
 #ifdef USE_USB_AUDIO
 
+#include "esphome/components/usb_audio/convert.h"
 #include "esphome/core/log.h"
 
 #include <algorithm>
 #include <cinttypes>
+#include <cstring>
 
 extern "C" {
 #include "esp_err.h"
@@ -24,6 +26,19 @@ void USBAudioMicrophone::setup() {
   }
   // start() and stop() wake the loop.
   this->disable_loop();
+}
+
+void USBAudioMicrophone::set_usb_format(const audio::AudioStreamInfo &usb_info) {
+  const audio::AudioStreamInfo &info = this->audio_stream_info_;
+  const bool convert =
+      usb_info.get_bits_per_sample() != info.get_bits_per_sample() || usb_info.get_channels() != info.get_channels();
+  // As many frames as frame_ holds of the configured format, so each read converts into it.
+  const uint32_t frames = info.bytes_to_frames(info.ms_to_bytes(2 * READ_TIMEOUT_MS));
+  this->read_.resize(convert ? usb_info.frames_to_bytes(frames) : 0);
+  this->read_.shrink_to_fit();
+  portENTER_CRITICAL(&this->format_lock_);
+  this->usb_info_ = usb_info;
+  portEXIT_CRITICAL(&this->format_lock_);
 }
 
 void USBAudioMicrophone::dump_config() {
@@ -150,15 +165,36 @@ void USBAudioMicrophone::mic_task_loop_() {
   while (true) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
+    portENTER_CRITICAL(&this->format_lock_);
+    const audio::AudioStreamInfo usb_info = this->usb_info_;
+    portEXIT_CRITICAL(&this->format_lock_);
+    const audio::AudioStreamInfo &info = this->audio_stream_info_;
+    const bool convert =
+        usb_info.get_bits_per_sample() != info.get_bits_per_sample() || usb_info.get_channels() != info.get_channels();
+    const size_t usb_frame_bytes = usb_info.frames_to_bytes(1);
+    // The bytes of a frame that the last read cut off, kept at the start of read_.
+    size_t carry = 0;
+
     while (this->running_) {
       size_t bytes_read = 0;
       this->frame_.resize(this->frame_.capacity());
-      esp_err_t err =
-          this->parent_->read_microphone(this->frame_.data(), this->frame_.size(), &bytes_read, READ_TIMEOUT_MS);
+      esp_err_t err = convert ? this->parent_->read_microphone(this->read_.data() + carry, this->read_.size() - carry,
+                                                               &bytes_read, READ_TIMEOUT_MS)
+                              : this->parent_->read_microphone(this->frame_.data(), this->frame_.size(), &bytes_read,
+                                                               READ_TIMEOUT_MS);
       if (!this->running_) {
         break;
       }
 
+      if (err == ESP_OK && bytes_read > 0 && convert) {
+        const size_t held = carry + bytes_read;
+        const size_t frames = held / usb_frame_bytes;
+        const size_t used = frames * usb_frame_bytes;
+        bytes_read = convert_frames(this->read_.data(), usb_info.get_bits_per_sample() / 8, usb_info.get_channels(),
+                                    this->frame_.data(), info.get_bits_per_sample() / 8, info.get_channels(), frames);
+        carry = held - used;
+        memmove(this->read_.data(), this->read_.data() + used, carry);
+      }
       if (err == ESP_OK && bytes_read > 0) {
         this->frame_.resize(bytes_read);
         this->publish_audio_(this->frame_, this->audio_stream_info_);

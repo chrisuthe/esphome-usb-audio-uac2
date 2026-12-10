@@ -22,7 +22,8 @@ class USBAudioMicrophone : public microphone::Microphone,
                            public Parented<USBAudioComponent>,
                            public USBAudioStream {
  public:
-  USBAudioMicrophone(const audio::AudioStreamInfo &stream_info, uint32_t buffer_size) : USBAudioStream(buffer_size) {
+  USBAudioMicrophone(const audio::AudioStreamInfo &stream_info, uint32_t buffer_size)
+      : USBAudioStream(buffer_size), usb_info_(stream_info) {
     this->audio_stream_info_ = stream_info;
   }
 
@@ -35,6 +36,7 @@ class USBAudioMicrophone : public microphone::Microphone,
   void stop() override;
 
   audio::AudioStreamInfo get_configured_stream_info() override { return this->audio_stream_info_; }
+  void set_usb_format(const audio::AudioStreamInfo &usb_info) override;
   void on_stream_state(StreamEvent event) override;
   bool stream_idle() const override { return this->task_idle_; }
 
@@ -60,6 +62,13 @@ class USBAudioMicrophone : public microphone::Microphone,
   // The data callback takes a std::vector, so this is reserved once in setup() and only ever resized within its
   // capacity by the mic task.
   std::vector<uint8_t> frame_;
+  // The format of the device's setting, from set_usb_format(); each read is converted from it to the configured
+  // format. The task takes it under format_lock_ when a stream starts.
+  audio::AudioStreamInfo usb_info_;
+  portMUX_TYPE format_lock_ = portMUX_INITIALIZER_UNLOCKED;
+  // Reads land here, 2 read periods of the USB format, when it differs from the configured one; otherwise empty and
+  // reads land in frame_. set_usb_format() replaces it, which the hub does only while the task is idle.
+  std::vector<uint8_t> read_;
   // Created once in setup() and parked between streams.
   StaticTask mic_task_;
   std::atomic<uint8_t> commands_{0};

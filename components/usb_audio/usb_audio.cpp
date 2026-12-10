@@ -74,14 +74,6 @@ static uint8_t discrete_rate_count(const uac_host_dev_alt_param_t &alt) {
   return std::min<uint8_t>(alt.sample_freq_type, UAC_FREQ_NUM_MAX);
 }
 
-static bool alt_supports_rate(const uac_host_dev_alt_param_t &alt, uint32_t sample_rate) {
-  if (alt.sample_freq_type == 0) {
-    return sample_rate >= alt.sample_freq_lower && sample_rate <= alt.sample_freq_upper;
-  }
-  const uint8_t count = discrete_rate_count(alt);
-  return std::find(alt.sample_freq, alt.sample_freq + count, sample_rate) != alt.sample_freq + count;
-}
-
 void USBAudioComponent::setup() {
   this->event_queue_ = xQueueCreateStatic(EVENT_QUEUE_LENGTH, sizeof(USBAudioEvent), this->event_queue_storage_.data(),
                                           &this->event_queue_struct_);
@@ -720,12 +712,24 @@ void USBAudioComponent::on_started_(const USBAudioEvent &event) {
   }
   ep.stream_started = true;
   if (event.endpoint == Endpoint::SPEAKER) {
-    // The speaker's stream was started suspended (see populate_stream_config_()), so the current volume and mute reach
-    // the device before any audio does. A request that arrived while its stream was starting left a Schiit Modi+
-    // silent for that whole stream.
+    // The speaker's stream was started suspended (see run_op_()), so the current volume and mute reach the device
+    // before any audio does. A request that arrived while its stream was starting left a Schiit Modi+ silent for that
+    // whole stream.
     this->volume_.pending = true;
     this->mute_.pending = true;
     this->queue_controls_();
+  } else {
+    const audio::AudioStreamInfo configured = ep.platform->get_configured_stream_info();
+    const audio::AudioStreamInfo usb(event.bits, event.channels, configured.get_sample_rate());
+    if (usb.get_bits_per_sample() > configured.get_bits_per_sample()) {
+      ESP_LOGW(TAG, "%u-bit microphone audio is narrowed to %u-bit", usb.get_bits_per_sample(),
+               configured.get_bits_per_sample());
+    }
+    if (usb.get_channels() > configured.get_channels()) {
+      ESP_LOGW(TAG, "Stereo microphone audio is mixed down to mono");
+    }
+    // The microphone reads only once it hears RUNNING, and a new start follows a close, which waits until it is idle.
+    ep.platform->set_usb_format(usb);
   }
   if (!ep.active) {
     // The platform stopped while the stream was starting.
@@ -983,14 +987,14 @@ void USBAudioComponent::run_op_(const Op &op) {
       result.type = USBAudioEvent::Type::STARTED;
       uac_host_stream_config_t stm_cfg{};
       bool ready = true;
-      if (op.alt != 0) {
+      if (op.endpoint == Endpoint::SPEAKER) {
         // The driver takes the named setting's channels and sample size.
         stm_cfg.alt_setting = op.alt;
         stm_cfg.sample_freq = this->endpoint_(op.endpoint).platform->get_configured_stream_info().get_sample_rate();
         // Started suspended: on_started_() sends volume and mute, then resumes it.
         stm_cfg.flags = FLAG_STREAM_SUSPEND_AFTER_START;
       } else {
-        ready = this->populate_stream_config_(op.endpoint, op.handle, stm_cfg, result.rejected);
+        ready = this->populate_stream_config_(op.handle, stm_cfg, result);
       }
       if (ready) {
         esp_err_t err = uac_host_device_start(op.handle, &stm_cfg);
@@ -998,9 +1002,8 @@ void USBAudioComponent::run_op_(const Op &op) {
         result.ok = err == ESP_OK;
         // The host cannot allocate the endpoint's pipe, for example when its max packet size exceeds the USB FIFO, or
         // the driver refuses the named setting.
-        result.rejected =
-            err == ESP_ERR_NOT_SUPPORTED ||
-            (op.alt != 0 && (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_SIZE));
+        result.rejected = err == ESP_ERR_NOT_SUPPORTED || err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG ||
+                          err == ESP_ERR_INVALID_SIZE;
         if (!result.ok) {
           ESP_LOGW(TAG, "Failed to start %s stream: %s", LOG_STR_ARG(name), esp_err_to_name(err));
         }
@@ -1095,58 +1098,61 @@ void USBAudioComponent::run_op_(const Op &op) {
   }
 }
 
-bool USBAudioComponent::populate_stream_config_(Endpoint endpoint, uac_host_device_handle_t handle,
-                                                uac_host_stream_config_t &stream_config, bool &rejected) {
-  const LogString *name = endpoint_name(endpoint);
-  const audio::AudioStreamInfo info = this->endpoint_(endpoint).platform->get_configured_stream_info();
-  const uint8_t channels = info.get_channels();
-  const uint8_t bits = info.get_bits_per_sample();
-  const uint32_t sample_rate = info.get_sample_rate();
-
+bool USBAudioComponent::populate_stream_config_(uac_host_device_handle_t handle,
+                                                uac_host_stream_config_t &stream_config, USBAudioEvent &result) {
   uac_host_dev_info_t dev_info{};
   esp_err_t err = uac_host_get_device_info(handle, &dev_info);
   if (err != ESP_OK) {
-    ESP_LOGW(TAG, "Failed to query %s interface info: %s", LOG_STR_ARG(name), esp_err_to_name(err));
+    ESP_LOGW(TAG, "Failed to query Microphone interface info: %s", esp_err_to_name(err));
     return false;
   }
-
-  // uac_host_device_start() picks the alternate setting itself from channels, bit depth and rate: the last match with
-  // discrete rates, or the first match with a rate range. Find the one it will pick, so its subframe size is checked.
-  uint8_t selected_alt = 0;
-  uint8_t selected_subframe = 0;
-  for (uint8_t alt = 1; alt <= dev_info.iface_alt_num; alt++) {
-    uac_host_dev_alt_param_t alt_param{};
-    if (uac_host_get_device_alt_param(handle, alt, &alt_param) != ESP_OK || alt_param.channels != channels ||
-        alt_param.bit_resolution != bits || !alt_supports_rate(alt_param, sample_rate)) {
-      continue;
-    }
-    selected_alt = alt;
-    selected_subframe = alt_param.subframe_size;
-    if (alt_param.sample_freq_type == 0) {
-      break;
-    }
-  }
-
-  // ESPHome's samples are packed, so a device that pads them (e.g. 24-bit samples in 4-byte subframes) cannot be
-  // streamed unchanged.
-  if (selected_alt != 0 && selected_subframe * 8 == bits) {
-    stream_config.channels = channels;
-    stream_config.bit_resolution = bits;
+  const uint8_t count = this->read_settings_(handle, dev_info.iface_alt_num);
+  const uac_host_dev_alt_param_t *alts = this->alts_.data();
+  const audio::AudioStreamInfo info = this->endpoint_(Endpoint::MICROPHONE).platform->get_configured_stream_info();
+  const uint32_t sample_rate = info.get_sample_rate();
+  const uint8_t alt = choose_alt(alts, count, sample_rate, info.get_bits_per_sample(), info.get_channels(), 0);
+  if (alt != 0) {
+    // The driver takes the named setting's channels and sample size.
+    stream_config.alt_setting = alt;
     stream_config.sample_freq = sample_rate;
-    // The speaker's stream starts suspended: on_started_() sends volume and mute, then resumes it.
-    stream_config.flags = endpoint == Endpoint::SPEAKER ? FLAG_STREAM_SUSPEND_AFTER_START : 0;
+    result.bits = alts[alt - 1].subframe_size * 8;
+    result.channels = alts[alt - 1].channels;
+    ESP_LOGI(TAG, "Microphone: interface %u, setting %u: %" PRIu32 " Hz, %u-bit, %u channel%s", dev_info.iface_num,
+             alt, sample_rate, result.bits, result.channels, result.channels == 1 ? "" : "s");
     return true;
   }
 
-  rejected = true;
-  if (selected_alt != 0) {
-    ESP_LOGW(TAG, "%s interface %u would stream alt %u with %u-bit samples padded to %u bytes, which is not supported",
-             LOG_STR_ARG(name), dev_info.iface_num, selected_alt, bits, selected_subframe);
+  result.rejected = true;
+  const Offers offers = other_offers(alts, count, sample_rate, info.get_bits_per_sample());
+  if (std::none_of(alts, alts + count,
+                   [sample_rate](const uac_host_dev_alt_param_t &a) { return alt_offers_rate(a, sample_rate); }) &&
+      offers.rate_count > 0) {
+    char rates[96];
+    size_t pos = 0;
+    for (uint8_t i = 0; i < offers.rate_count; i++) {
+      append(rates, sizeof(rates), pos, "%s%" PRIu32, i > 0 ? ", " : "", offers.rates[i]);
+    }
+    ESP_LOGW(TAG, "Microphone interface %u does not offer %" PRIu32 " Hz, only %s Hz", dev_info.iface_num, sample_rate,
+             rates);
+  } else {
+    ESP_LOGW(TAG,
+             "Microphone interface %u does not support requested format (channels=%u bits=%u sample_rate=%" PRIu32
+             " Hz)",
+             dev_info.iface_num, info.get_channels(), info.get_bits_per_sample(), sample_rate);
   }
-  ESP_LOGW(TAG, "%s interface %u does not support requested format (channels=%u bits=%u sample_rate=%" PRIu32 " Hz)",
-           LOG_STR_ARG(name), dev_info.iface_num, channels, bits, sample_rate);
   this->log_settings_(handle, dev_info.iface_alt_num);
   return false;
+}
+
+uint8_t USBAudioComponent::read_settings_(uac_host_device_handle_t handle, uint8_t alt_num) {
+  const uint8_t count = std::min(alt_num, MAX_SETTINGS);
+  for (uint8_t i = 0; i < count; i++) {
+    // A setting that cannot be read has no channels, so it is never chosen.
+    if (uac_host_get_device_alt_param(handle, i + 1, &this->alts_[i]) != ESP_OK) {
+      this->alts_[i] = {};
+    }
+  }
+  return count;
 }
 
 bool USBAudioComponent::probe_output_(uac_host_device_handle_t handle, uint32_t dropped) {
@@ -1156,14 +1162,8 @@ bool USBAudioComponent::probe_output_(uac_host_device_handle_t handle, uint32_t 
     ESP_LOGW(TAG, "Failed to query Speaker interface info: %s", esp_err_to_name(err));
     return false;
   }
-  const uint8_t count = std::min(dev_info.iface_alt_num, MAX_SETTINGS);
-  uac_host_dev_alt_param_t *alts = this->probe_alts_.data();
-  for (uint8_t i = 0; i < count; i++) {
-    // A setting that cannot be read has no channels, so it is never chosen.
-    if (uac_host_get_device_alt_param(handle, i + 1, &alts[i]) != ESP_OK) {
-      alts[i] = {};
-    }
-  }
+  const uint8_t count = this->read_settings_(handle, dev_info.iface_alt_num);
+  const uac_host_dev_alt_param_t *alts = this->alts_.data();
   const audio::AudioStreamInfo info = this->endpoint_(Endpoint::SPEAKER).platform->get_configured_stream_info();
   const uint32_t sample_rate = info.get_sample_rate();
   SpeakerOutput &out = this->probe_result_;

@@ -85,6 +85,9 @@ struct USBAudioEvent {
   // STARTED: the start will fail the same way until the device reconnects: the device does not support the configured
   // format, or the host cannot allocate its pipe.
   bool rejected{false};
+  // Microphone STARTED: the started setting's subframe size in bits, and its channels.
+  uint8_t bits{0};
+  uint8_t channels{0};
 };
 
 class USBAudioComponent : public Component {
@@ -204,7 +207,7 @@ class USBAudioComponent : public Component {
     Endpoint endpoint{Endpoint::SPEAKER};
     // CLOSE: stop the stream before closing.
     bool stop{false};
-    // START: the speaker's setting; 0 lets the driver choose.
+    // Speaker START: the output's setting.
     uint8_t alt{0};
     // Speaker OPEN: bytes in one frame of the USB format.
     uint8_t frame_bytes{0};
@@ -251,8 +254,12 @@ class USBAudioComponent : public Component {
   /// driver user; timeout_ms is reduced by the wait. Returns false when the worker still holds it.
   bool enter_driver_(uint32_t &timeout_ms);
   void unlock_driver_();
-  bool populate_stream_config_(Endpoint endpoint, uac_host_device_handle_t handle,
-                               uac_host_stream_config_t &stream_config, bool &rejected);
+  /// Name the microphone's setting nearest to its configured format in stream_config, and its format in result. False
+  /// when the interface cannot be read, or, with result.rejected, when no setting qualifies.
+  bool populate_stream_config_(uac_host_device_handle_t handle, uac_host_stream_config_t &stream_config,
+                               USBAudioEvent &result);
+  /// Read up to MAX_SETTINGS of an open interface's settings into alts_; returns how many.
+  uint8_t read_settings_(uac_host_device_handle_t handle, uint8_t alt_num);
   /// Fill probe_result_ for an open speaker interface; false when its info cannot be read.
   bool probe_output_(uac_host_device_handle_t handle, uint32_t dropped);
   /// Log each alternate setting of an interface at INFO.
@@ -302,7 +309,8 @@ class USBAudioComponent : public Component {
   OutputKind selector_{OutputKind::AUTOMATIC};
   // Written by the worker during a probe, read on the main loop when its PROBED arrives; one probe runs at a time.
   SpeakerOutput probe_result_{};
-  std::array<uac_host_dev_alt_param_t, MAX_SETTINGS> probe_alts_{};
+  // The worker's copy of an interface's settings, for a probe or a microphone start.
+  std::array<uac_host_dev_alt_param_t, MAX_SETTINGS> alts_{};
 };
 
 }  // namespace esphome::usb_audio

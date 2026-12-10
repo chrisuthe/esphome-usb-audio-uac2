@@ -354,9 +354,11 @@ static void expect_open(Fixture &f, uint8_t iface, int handles) {
     fail("%d handles are open, %d was expected", g_driver.open_handles, handles);
 }
 
-static void expect_told(Fixture &f, uint8_t bits, uint8_t channels, uint32_t rate) {
-  const audio::AudioStreamInfo &usb = f.speaker.usb;
-  if (f.speaker.told == 0)
+static void expect_told(Fixture &f, uint8_t bits, uint8_t channels, uint32_t rate,
+                        Endpoint endpoint = Endpoint::SPEAKER) {
+  const FakePlatform &platform = endpoint == Endpoint::SPEAKER ? f.speaker : f.microphone;
+  const audio::AudioStreamInfo &usb = platform.usb;
+  if (platform.told == 0)
     fail("the platform was never told the USB format");
   if (usb != audio::AudioStreamInfo(bits, channels, rate))
     fail("the platform was told %u/%u/%" PRIu32 ", %u/%u/%" PRIu32 " was expected", usb.get_bits_per_sample(),
@@ -734,19 +736,61 @@ static void test_mixing_down_is_said() {
   f.done();
 }
 
-static void test_microphone_as_before() {
-  Fixture f("microphone as before", {{1, true, 0x0201, {alt(2, 2, 16, {48000})}}});
-  f.microphone.configured = audio::AudioStreamInfo(16, 2, 48000);
+static constexpr uint16_t MICROPHONE_TERMINAL = 0x0201;
+
+// Opens capture interface 1 with these settings and starts it for a microphone configured as `configured`
+static void start_microphone(Fixture &f, std::vector<uac_host_dev_alt_param_t> alts,
+                             audio::AudioStreamInfo configured) {
+  g_driver.interfaces = {{1, true, MICROPHONE_TERMINAL, std::move(alts)}};
+  f.microphone.configured = configured;
   f.setup();
   f.announce_all();
   pump(f.hub);
   f.microphone.resume();
   pump(f.hub);
-  const uac_host_stream_config_t &start = g_driver.last_start;
-  if (g_driver.start_calls != 1 || start.alt_setting != 0 || start.channels != 2 || start.bit_resolution != 16 ||
-      start.sample_freq != 48000)
-    fail("%d starts, the last with alt_setting %u, %u channels, %u bits, %" PRIu32 " Hz", g_driver.start_calls,
-         start.alt_setting, start.channels, start.bit_resolution, start.sample_freq);
+}
+
+static void test_microphone() {
+  Fixture f("microphone", {});
+  start_microphone(f, {alt(1, 2, 16, {48000})}, audio::AudioStreamInfo(16, 2, 48000));
+  expect_start(1, 48000);
+  expect_told(f, 16, 1, 48000, Endpoint::MICROPHONE);
+  // Each sample is sent on both channels; nothing is lost
+  if (warnings() != 0)
+    fail("%d WARNINGs logged for a mono device:\n%s", warnings(), host_log_warnings.c_str());
+  f.done();
+}
+
+static void test_microphone_rate_missing() {
+  Fixture f("microphone rate missing", {});
+  start_microphone(f, {alt(2, 2, 16, {16000})}, audio::AudioStreamInfo(16, 2, 48000));
+  if (f.microphone.last != StreamEvent::FAILED)
+    fail("the platform last heard %u, FAILED was expected", static_cast<unsigned>(f.microphone.last));
+  if (g_driver.start_calls != 0)
+    fail("%d start calls", g_driver.start_calls);
+  expect_warning("Microphone interface 1 does not offer 48000 Hz, only 16000 Hz");
+  if (warnings() != 1)
+    fail("%d WARNINGs logged, one was expected:\n%s", warnings(), host_log_warnings.c_str());
+  f.done();
+}
+
+static void test_microphone_narrowed() {
+  Fixture f("microphone narrowed", {});
+  start_microphone(f, {alt(2, 3, 24, {48000})}, audio::AudioStreamInfo(16, 1, 48000));
+  expect_start(1, 48000);
+  expect_told(f, 24, 2, 48000, Endpoint::MICROPHONE);
+  expect_warning("24-bit microphone audio is narrowed to 16-bit");
+  expect_warning("Stereo microphone audio is mixed down to mono");
+  f.done();
+}
+
+static void test_microphone_padded() {
+  Fixture f("microphone padded", {});
+  start_microphone(f, {alt(2, 2, 16, {48000})}, audio::AudioStreamInfo(24, 2, 48000));
+  expect_start(1, 48000);
+  expect_told(f, 16, 2, 48000, Endpoint::MICROPHONE);
+  if (warnings() != 0)
+    fail("%d WARNINGs logged for a narrower device sample:\n%s", warnings(), host_log_warnings.c_str());
   f.done();
 }
 
@@ -771,7 +815,10 @@ int main() {
   test_rate_missing();
   test_narrowing_is_said();
   test_mixing_down_is_said();
-  test_microphone_as_before();
+  test_microphone();
+  test_microphone_rate_missing();
+  test_microphone_narrowed();
+  test_microphone_padded();
   printf("PASS\n");
   return 0;
 }
