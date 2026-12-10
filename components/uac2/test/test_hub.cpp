@@ -871,7 +871,30 @@ static void test_not_read_in_the_dump() {
   expect_warning("Failed to open Speaker interface 3: ");
   dump_config(f);
   expect_logged(host_log_config, "CONFIG", "Device connected: UNKNOWN\n");
-  expect_warning("Speaker interface 3 could not be read when it was plugged in\n");
+  expect_warning("Speaker interface 3 could not be read\n");
+  if (warnings() != 1)
+    fail("the config dump logged %d WARNINGs, 1 was expected:\n%s", warnings(), host_log_warnings.c_str());
+  f.done();
+}
+
+// Read at plug-in, but not again after a setting was dropped
+static void test_not_read_again_in_the_dump() {
+  Fixture f("not read again, in the dump", {{3, false, SPEAKER_TERMINAL, {alt(2, 2, 16)}}});
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 3, 1);
+  g_driver.start_result = [](uint8_t alt) { return ESP_ERR_NOT_SUPPORTED; };
+  g_driver.refused = 3;
+  for (int i = 0; i < 2; i++) {
+    f.speaker.resume();
+    pump(f.hub);
+  }
+  expect_open(f, 0, 0);
+  expect_warning("Failed to open Speaker interface 3: ");
+  dump_config(f);
+  expect_logged(host_log_config, "CONFIG", "Device connected: UNKNOWN\n");
+  expect_warning("Speaker interface 3 could not be read\n");
   if (warnings() != 1)
     fail("the config dump logged %d WARNINGs, 1 was expected:\n%s", warnings(), host_log_warnings.c_str());
   f.done();
@@ -1256,6 +1279,7 @@ int main() {
   test_nothing_starts_in_the_dump();
   test_format_missing_in_the_dump();
   test_not_read_in_the_dump();
+  test_not_read_again_in_the_dump();
   test_choice_in_the_dump();
   test_narrowing_is_said();
   test_narrowing_in_the_dump();
