@@ -5,8 +5,8 @@ ESPHome's `usb_audio` works with USB Audio Class 1.0 devices only, because the E
 UAC 2.0 devices on an ESP32 with a USB host port, including DACs that run on their own clock and steer the host
 through a feedback endpoint.
 
-This is experimental. It has run on one board with two DACs, and it is published so that others can try their own
-boards and devices: [Reporting what you find](#reporting-what-you-find) says what helps.
+This is experimental. It has run on one board with five USB audio devices, and it is published so that others can
+try their own boards and devices: [Reporting what you find](#reporting-what-you-find) says what helps.
 
 The aim is for this repository to become unnecessary: its parts are being offered to Espressif and to ESPHome
 (see [Upstream](#upstream)). Until they are released there, this is a way to use them.
@@ -16,9 +16,9 @@ The aim is for this repository to become unnecessary: its parts are being offere
 | | Run on hardware |
 | --- | --- |
 | Chip | ESP32-S31 (ESP32-S31-Function-CoreBoard-1), High-Speed USB host port |
-| Software | ESPHome 2026.11.0b4, ESP-IDF 6.1.0, `espressif/usb` 1.4.1 |
-| Devices | Schiit Modi+ (30BE:100C, asynchronous with a feedback endpoint), CUBILUX CA7 (0BDA:4F25) |
-| Playback | CA7: 44.1, 48 and 96 kHz at 16 bits, 48 and 96 kHz at 24 bits (see [Formats tested](#formats-tested)). Modi+: 48 kHz, 16-bit |
+| Software | Earlier runs: ESPHome 2026.11.0b4, ESP-IDF 6.1.0, `espressif/usb` 1.4.1. Runs with no format lines (below): ESPHome 2026.11.2, ESP-IDF 6.1.0, `espressif/usb` version not recorded |
+| Devices | Schiit Modi+ (30BE:100C, asynchronous with a feedback endpoint), CUBILUX CA7 (0BDA:4F25), StarTech ICUSBAUDIO7D (0D8C:0102, UAC 1.0, Full-Speed), a UGREEN USB-C audio adapter cable (UAC 1.0, Full-Speed), an iFi headphone DAC and amplifier (UAC 2.0, High-Speed, with a feedback endpoint) |
+| Playback | CA7: 44.1, 48 and 96 kHz at 16 bits, 48 and 96 kHz at 24 bits (see [Formats tested](#formats-tested)). Modi+: 48 kHz, 16-bit. All five: 48 kHz, 16-bit with no format lines, sent to the iFi in 32-bit slots |
 | Recording | 48 kHz, 16-bit, stereo, from the CA7's line input |
 
 - **Playback** has had the most use, nearly all of it at 48 kHz, 16-bit: the longest run was 3 hours 39 minutes of
@@ -27,14 +27,44 @@ The aim is for this repository to become unnecessary: its parts are being offere
 - **Recording** has had little: the CA7's line input, sent to a server through Sendspin's source role and heard on
   another player, for 45 minutes, 32 of them while the CA7 was also playing. Sendspin's source dropped three chunks
   of audio in that time, about one every 18 minutes. Nothing counts lost recording packets yet.
+- **With no format lines** on the speaker (its defaults: 48 kHz, 16-bit, stereo), each device was plugged in while
+  the board ran as a Sendspin player and listened to for about a minute, with no skipped or failed packet in the
+  log: the CA7 on its headphone output, setting 1; the StarTech on setting 2; the Modi+ on setting 1, with its
+  feedback endpoint; the UGREEN cable; and the iFi, whose settings all have 32-bit slots, so the 16-bit audio was
+  sent in 32-bit slots. The runs in the bullets above and under [Formats tested](#formats-tested) were made earlier,
+  with the format set in the configuration.
+- **The output selector** was built into the firmware and started, and it showed as an entity with the iFi, a DAC
+  with one output, attached; the iFi went on playing. On the board's web server, with a DAC with one output
+  attached, the text sensor showed `interface 1 (speakers)` and the select showed `Automatic`. On the CA7 the select
+  was changed twice while music played, between Speakers and Automatic. Each time the log shows the output closed
+  and the other opened and resumed within about a second, with no skipped or failed packet after. At the first
+  switch, to the headphone output, the sound was heard to move after a short gap, and the text sensor then showed
+  `interface 4 (headphones)`; at the second, back to interface 3, nothing was recorded by ear, and the text sensor
+  was not read before the board was restarted 11 seconds later. After a restart with Speakers chosen, the select
+  showed `Speakers`, the text sensor `interface 3 (speakers)`, and it was heard playing on that output. When the CA7
+  was unplugged, the text sensor showed `none`. No other device with several outputs has been run with the
+  selector, and Line out and Digital out have not been chosen on a device that has them.
 - **Not run on hardware:** the ESP32-P4, Full-Speed ports (ESP32-S2, ESP32-S3), ESP-IDF 5.x, devices behind a hub,
   and the formats listed as untested under [Formats tested](#formats-tested).
   [minimal.yaml](examples/minimal.yaml) compiles for the ESP32-P4 and the ESP32-S3 with ESP-IDF 5.5.6, which is all
-  that is known about them. A device that refuses a rate change, and feedback in any unit but the Modi+'s, have only
-  run in the offline tests.
+  that is known about them. A device that refuses a rate change has only run in the offline tests. So have recording
+  through a device that needs conversion (the microphone's nearest setting and its conversion), a device that plays
+  mono only, and the ASUS/Realtek card whose descriptor is in the tests. Recording has not been run on hardware since
+  the microphone began to take the nearest setting, start it by naming it and convert from it; the recording runs
+  above were made before that. The offline tests start a recording by naming its setting, through the driver copy,
+  from the CA7's and a webcam's descriptors. Whether samples narrower than their slot (24 bits in 4 bytes) have
+  played on hardware is not known: they have run in the offline tests, and none of the devices whose descriptors are
+  in the tests has them, but how many bits of its 32-bit slots the iFi uses was not recorded and its descriptor was
+  not captured. Feedback has been read on hardware from two devices, the Modi+ and the iFi (`feedback 47999 to 48000
+  Hz in 1024 reads, 1 ignored` in the iFi's minute). Which unit the iFi sends it in was not recorded, so whether
+  feedback in any unit but the Modi+'s has run on hardware is not known.
 
-UAC 1.0 devices go through the same code as in the original driver; the offline tests compare the two on a UAC 1.0
-speaker, a Beosound A1's descriptor and a webcam microphone.
+Started by its format, a UAC 1.0 device gets the same requests and packets from the driver copy as from the original
+driver; the offline tests compare the two on a UAC 1.0 speaker, a Beosound A1's descriptor and a webcam microphone.
+In the copy its playback transfers are sized for the stream, and settings the copy cannot stream are skipped (see
+[What the components change](#what-the-components-change)). The components start each stream by naming its
+setting, which the original cannot do, and their choice can differ from the original's format match: of the
+StarTech's two stereo 16-bit settings with 48 kHz, they take setting 2, the original setting 5.
 
 ## Use
 
@@ -55,14 +85,11 @@ esp32:
 usb_audio:
 
 uac2:
-  # Only for a device with several playback interfaces, when the first one is not the output you want
+  # Only for a device with several outputs: the playback interface to prefer, when the select below is Automatic
   # speaker_interface: 4
 
 speaker:
   - platform: usb_audio
-    sample_rate: 48000
-    bits_per_sample: 16bit
-    num_channels: 2
 
 # Only to record from the device
 microphone:
@@ -70,10 +97,46 @@ microphone:
     sample_rate: 48000
     bits_per_sample: 16bit
     num_channels: 2
+
+select:
+  # Which output of a device with several to play on; the choice is kept over restarts
+  - platform: usb_audio
+    name: "Preferred USB output"
+
+text_sensor:
+  # The output of the connected device that is in use
+  - platform: usb_audio
+    name: "USB output in use"
 ```
 
-The device must offer the exact format of the `speaker` and of the `microphone`; on a mismatch the log lists the
-formats it does offer. Put a `resampler` speaker in front of the `speaker` for sources at other rates.
+The format lines are optional; the `speaker` defaults to 48000 Hz, 16-bit, 2 channels. Without them the `microphone`
+asks for 16000 Hz, 16-bit, mono, and few devices offer 16000 Hz, so the block above keeps the microphone's
+`sample_rate` line. Sample size and channel count are a wish: the hub takes the device's nearest alternate setting (the
+same channel count first, then the same sample size, then the next wider, then the next narrower), and the `speaker`
+and the `microphone` convert to and from it. An 8-bit wish is the exception: only an 8-bit setting with the same
+channel count meets it. A conversion that loses something logs a warning (wider samples to narrower, stereo mixed down
+to mono); narrower samples are widened without one. The rate is a requirement, as nothing converts it: a device
+without the configured rate stays silent, and the log names the rates it offers (`Speaker interface <N> does not offer
+<rate> Hz, only <rates> Hz; the speaker, resampler and media pipeline need the same rate`). Put a `resampler` speaker
+in front of the `speaker` for sources at other rates.
+
+When a device is plugged in, and in the configuration dump, the log shows the output in use and its setting, what
+else that output offers, and the device's other outputs:
+
+```
+Speaker: interface 4 (headphones), setting 1: 48000 Hz, 16-bit, 2 channels
+This output also offers 24-bit and 44100, 96000 Hz; set bits_per_sample or sample_rate on the usb_audio speaker to use them
+Other outputs: interface 3 (speakers)
+```
+
+A connected device that cannot play has its reason in the configuration dump too, in the words of the warning logged
+when it was plugged in: the missing rate and the rates it offers, no setting left that starts, or no setting for the
+requested format; an output whose interface could not be read when it was plugged in is said to be so. With none of
+its interfaces open the hub is not told when such a device is unplugged, so the dump reads
+`Device connected: UNKNOWN` and can go on showing the reason after the device is unplugged; a restart clears it.
+While they apply to the output in use, the dump also repeats the warnings for a kind on the select or a
+`speaker_interface` the device cannot use, for narrower samples and for stereo mixed down to mono. A device plugged in
+at boot logs them before the network log is up.
 
 The `usb_audio` here replaces the one in your ESPHome. It is a copy of ESPHome 2026.11.0b4's, so it lacks whatever
 later ESPHome versions change in theirs.
@@ -89,20 +152,35 @@ later ESPHome versions change in theirs.
 
 `uac2` has one option:
 
-- **speaker_interface** (optional, 0 to 255): the AudioStreaming interface number to play on. `usb_audio` opens the
-  first playback interface a device announces. The CUBILUX CA7 has two, and its headphone jack is interface 4. The
-  log lists a device's interfaces when it connects.
+- **speaker_interface** (optional, 0 to 255): the AudioStreaming interface number to prefer for playback. `usb_audio`
+  plays on the select's kind of output if the device has a usable one, else on this interface if it is usable, else
+  on the headphone output, else on the first usable playback interface the device announces. A kind or interface the
+  device lacks logs a warning, and the next rule applies. The CUBILUX CA7 has two outputs, and its headphone jack,
+  interface 4, is chosen without the option. The log lists a device's outputs when it connects.
+
+  Earlier versions played a device with several playback interfaces on the first one it announced, unless
+  `speaker_interface` named another; now the headphone output comes first. On the CA7 without the option that moves
+  the sound from the rear output (interface 3) to the headphone jack (interface 4). To keep the rear output, set
+  `speaker_interface: 3`, or choose Speakers on the select.
 
 There is no such option for recording yet: `usb_audio` opens the first recording interface a device announces.
+
+The `select` prefers a kind of output: Automatic, Headphones, Speakers, Line out or Digital out. Its choice is kept
+over restarts, and a change while playing closes the output and opens the other, with a short gap. It is only worth
+adding for a device with several outputs: on a device with one output every choice plays on that output.
+
+The `text_sensor` is read-only and diagnostic. Its state is the output in use, `interface <N> (<kind>)`, for example
+`interface 4 (headphones)`, or `none` when no output is open. During a switch it keeps the old output until the new
+one is open.
 
 ## Which devices
 
 Not every UAC 2.0 device. The driver follows the specification and has no per-device workarounds, so a device that
-needs one (Linux carries a long list of them) may not work. Apart from the two DACs above, a device should play when
+needs one (Linux carries a long list of them) may not work. Apart from the devices above, a device should play when
 all of this holds:
 
-- It offers mono or stereo PCM at a rate from 8 to 96 kHz, and the `speaker` is configured with exactly one of the
-  formats it offers. A device that only offers more channels, DSD or faster rates has nothing the speaker can select.
+- It offers mono or stereo PCM at a rate from 8 to 96 kHz, and the `speaker` is configured with one of its rates. A
+  device that only offers more channels, DSD or faster rates has nothing the speaker can select.
 - It is adaptive or synchronous, or it is asynchronous with a feedback endpoint of its own. A device that expects the
   host to take the rate from its recording stream (implicit feedback) is sent the nominal rate and will drift.
 - Its clock source is fixed, or it is the first input of its clock selector. The driver does not ask the device which
@@ -145,16 +223,18 @@ What follows from it:
   (see [Known issues](#known-issues)).
 - **Check the log when a format stays silent.** The CA7 does not offer 88.2 kHz, and the log said so:
   `Speaker interface 4 does not support requested format`, followed by the formats it does offer (44.1, 48, 96,
-  176.4, 192, 352.8 and 384 kHz at 16 bits). A UAC 2.0 device's rates are not in its configuration descriptor; it
-  answers a request for them, so only a real connection shows the list.
+  176.4, 192, 352.8 and 384 kHz at 16 bits). A missing rate now has a line of its own (see [Use](#use)). A UAC 2.0
+  device's rates are not in its configuration descriptor; it answers a request for them, so only a real connection
+  shows the list.
 - **A refused format has an after-effect.** With no speaker to play to, Sendspin's player overran its buffer and
   closed its connection several times, and the server then took two minutes to reconnect to the next, working
   firmware.
 
-Untested: 32 bits (the CA7 has no 32-bit setting; the Modi+ does and comes next), every format on the Modi+ other
-than 48 kHz, 16-bit, and mono, 8 bits and rates below 44.1 kHz, which neither DAC offers. The speaker's own widening
-(a 16-bit stream into a 24- or 32-bit USB stream with no `resampler` speaker) has only run in the offline tests: in
-the 24-bit runs above the samples reached the speaker already 24 bits wide.
+Untested: 32 bits other than the iFi's minute in 32-bit slots under [Status](#status), where how many of the bits
+the iFi uses is not known (the CA7 has no 32-bit setting; the Modi+ does and comes next), every format on the Modi+
+other than 48 kHz, 16-bit, and mono, 8 bits and rates below 44.1 kHz, which neither DAC offers. The speaker's own
+widening (a 16-bit stream into a 24- or 32-bit USB stream) has run on hardware only in that minute, 16 bits into
+32-bit slots: in the 24-bit runs above the samples reached the speaker already 24 bits wide.
 
 For a real 24-bit stream, the player has to ask the server for 24 bits. At 48 kHz with the `resampler` speaker
 kept, these are the parts of [the example](examples/esp32-s31-function-coreboard.yaml) that change:
@@ -247,6 +327,19 @@ these changes:
   nominal rate.
 - `uac_host_device_get_tx_progress()`: what playback has really taken from the buffer, and what the next transfer
   needs.
+- The caller can name the alternate setting to stream (`alt_setting` in `uac_host_stream_config_t`), and the driver
+  reports the type of the terminal an interface is wired to (`terminal_type` in `uac_host_dev_info_t`), such as
+  headphones or speakers. The original only matches a setting by channels, bit resolution and rate.
+- A setting that cannot be streamed is kept with no channels, so it is never streamed: one without a data endpoint
+  in its interface's direction, in UAC 1.0 one with an encoded format, a format type other than I or a descriptor
+  too short for its fields, and in UAC 2.0 one that is not Type I PCM or whose general descriptor is too short. The
+  UAC 1.0 and endpoint cases log a warning; the UAC 2.0 ones do not. A broken AudioControl header, or an interface
+  without setting 0, is rejected; units, terminals and class-specific descriptors that do not fit their descriptor
+  or block are not read. The offline tests replay descriptors broken on purpose under AddressSanitizer, and none of
+  them stops the driver copy or makes it read outside the configuration descriptor.
+- Playback transfers are sized for the stream, not for the endpoint's largest packet. A DAC whose endpoint allows
+  large packets (the Modi+: 512 bytes for packets of about 24) took about 74 KB of internal memory for six transfers
+  and could fail to start; now it takes under 5 KB. Recording transfers keep the endpoint's packet size.
 - Once a second the driver logs a warning if playback packets were skipped or failed, if a transfer had to wait for
   data, if the device's feedback moved far from the nominal rate, or if none of its feedback could be used.
 - It sets `CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE` to 4096 (UAC 2.0 configuration descriptors are long) and keeps
@@ -257,20 +350,23 @@ these changes:
   `sdkconfig_options` is left alone. On Full-Speed chips ESPHome's `usb_host` already sizes the FIFO for the audio
   streams.
 
-Recording goes through the original driver's receive path. What is new for it is the descriptor parsing and the
-sample rate request above.
+Recording goes through the original driver's receive path. What is new for it is the descriptor parsing, the named
+setting and the sample rate request above.
 
-**`usb_audio`** is ESPHome 2026.11.0b4's component with a changed speaker:
+**`usb_audio`** is ESPHome 2026.11.0b4's component with a changed hub, speaker and microphone, and the `select` and
+`text_sensor` described under [Use](#use). The hub chooses the output and its setting. The speaker:
 
 - It counts what is in the driver's buffer from the driver's own reports. The stock speaker assumes a fixed transfer
   size, which no longer holds once a device's feedback changes the packet sizes.
 - A volume change while playing no longer stops the audio for good. The stock speaker counts a write that is still
   waiting as written, and after a failed write its count wraps.
-- It takes audio with narrower samples than the USB stream's (16 bits and up) and widens it. ESPHome's media
-  players hand out 16-bit audio, and a DAC may offer only 24 or 32 bits; the stock speaker needs a `resampler`
-  speaker in between, which stops at 48 kHz.
+- It takes audio with samples from 16 bits up to its configured size and converts it to the sample size and channel
+  count of the device's setting. ESPHome's media players hand out 16-bit audio, and a DAC may offer only 24 or 32
+  bits; the stock speaker needs a `resampler` speaker in between, which stops at 48 kHz.
 
-The microphone is unchanged.
+The microphone opens the first recording interface at its nearest setting and converts after each read. The USB
+FIFO request and `buffer_size` stay on the configured format, so a device that only offers a wider format than the
+configured one can need a larger `buffer_size`: a warning at the start names the smallest value that fits.
 
 ### The lost packets at High Speed
 
@@ -302,18 +398,29 @@ High-Speed port on such a build (ESP32-P4) is untested and may lose packets.
   96 kHz. The driver's once-a-second warning then counts more transfers that waited for data (7 in 140 seconds at
   96 kHz, none at 48 kHz after the start). `buffer_size` on the speaker raises it: with 19,200 bytes at 96 kHz,
   24-bit there was no wait in 90 seconds.
+- A volume change while playing gives a brief click. It has been seen on a Full-Speed device only, the StarTech.
 - Nothing reports recording packets the host controller skipped, and the recording interface cannot be chosen.
 - A feedback endpoint that asks to be read less often than every 32 (micro)frames (`bInterval` above 6) is ignored,
   and the device is sent the nominal rate.
 - Two playback reports that arrive out of order can put an older transfer size back until the driver's next attempt
   corrects it.
 - A writer that is held up for a whole stop and start of the stream can write into the restarted stream early.
+- **A device unplugged while the hub closes one of its interfaces** meets a race in the driver. The hub closes an
+  interface of a connected device after each probe at plug-in and at each switch of output; earlier versions did so
+  only when the board restarted. `uac_host_device_close()` keeps the interface's lock through a 50 ms wait and frees
+  the interface, and with the device's last open interface the device too. The driver's disconnect handler closes
+  each interface of the device as well: it can fail its `assert` that the device is still listed, wait on the lock
+  that the hub's close then deletes, or use the freed interface. It has not been seen on hardware.
+- **A restart while audio plays** took about a second longer and logged one warning, `usb_audio did not complete
+  teardown within 1000 ms`. Seen once, on 2026-12-10 with the CUBILUX CA7: the board then restarted, kept the
+  chosen output, and the CA7 played afterwards. Restarts made while nothing played logged no such line. Whether
+  earlier versions do the same has not been tried.
 
 ## Tests
 
-[components/uac2/test](components/uac2/test) builds the driver and the speaker natively against stand-ins for the
-USB host library, FreeRTOS and ESPHome, and replays descriptors captured from five devices through them. It needs
-Docker:
+[components/uac2/test](components/uac2/test) builds the driver, the hub, the speaker and the microphone natively
+against stand-ins for the USB host library, FreeRTOS and ESPHome, and replays descriptors captured from six devices
+through them. It needs Docker:
 
 ```sh
 sh components/uac2/test/docker.sh

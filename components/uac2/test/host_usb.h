@@ -153,8 +153,25 @@ esp_err_t usb_host_transfer_submit_control(usb_host_client_handle_t client_hdl, 
     return ESP_OK;
 }
 
+// A transfer must fit the buffer it was allocated with, and a playback packet the stream's largest packet
 esp_err_t usb_host_transfer_submit(usb_transfer_t *transfer)
 {
+    if (transfer->num_bytes < 0 || (size_t)transfer->num_bytes > transfer->data_buffer_size) {
+        printf("FAIL: a transfer of %d bytes was submitted on a buffer of %zu\n", transfer->num_bytes, transfer->data_buffer_size);
+        exit(1);
+    }
+#ifdef PATCHED
+    if (!(transfer->bEndpointAddress & UAC_EP_DIR_IN)) {
+        const uac_iface_t *iface = transfer->context;
+        for (int i = 0; i < transfer->num_isoc_packets; i++) {
+            if (transfer->isoc_packet_desc[i].num_bytes > (int)iface->packet_size_max) {
+                printf("FAIL: a playback packet of %d bytes was submitted, the stream's largest is %" PRIu32 "\n",
+                       transfer->isoc_packet_desc[i].num_bytes, iface->packet_size_max);
+                exit(1);
+            }
+        }
+    }
+#endif
     test_on_submit(transfer);
     return ESP_OK;
 }

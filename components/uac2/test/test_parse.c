@@ -1,6 +1,8 @@
 // Replays a raw configuration descriptor through the UAC host driver's own parsing and stream start, with the
 // USB host library replaced by stubs that print what the driver asks of the device.
 // Usage: test_parse DESCRIPTOR.bin full|high [RATE BITS CHANNELS]
+//        test_parse DESCRIPTOR.bin full|high check        the events of the plug-in check
+//        test_parse DESCRIPTOR.bin full|high add IFACE    add one interface by number
 // Built once against the original driver and once (-DPATCHED) against the UAC 2.0 copy.
 
 #include "uac_host.c"  // unity build: the functions under test are static
@@ -18,6 +20,9 @@ static void print_interface(const uac_iface_t *iface)
 {
     printf("  interface %d: %s, %d alternate setting(s)\n", iface->dev_info.iface_num,
            iface->dev_info.type == UAC_STREAM_TX ? "speaker" : "microphone", iface->dev_info.iface_alt_num);
+#ifdef PATCHED
+    printf("           terminal type 0x%04X\n", iface->dev_info.terminal_type);
+#endif
     for (int i = 0; i < iface->dev_info.iface_alt_num; i++) {
         const uac_iface_alt_t *alt = &iface->iface_alt[i];
         const uac_host_dev_alt_param_t *param = &alt->dev_alt_param;
@@ -41,12 +46,12 @@ static void print_interface(const uac_iface_t *iface)
     }
 }
 
-static void start_stream(uac_iface_t *iface, uint32_t rate, uint8_t bits, uint8_t channels)
+static void start_stream(uac_iface_t *iface, uint32_t rate, uint8_t bits, uint8_t channels, uint8_t alt)
 {
     printf("  start %" PRIu32 " Hz, %d-bit, %d ch:\n", rate, bits, channels);
     iface->state = UAC_INTERFACE_STATE_IDLE;
     iface->ringbuf = (RingbufHandle_t)1;
-    const uac_host_stream_config_t stream_config = {.channels = channels, .bit_resolution = bits, .sample_freq = rate};
+    const uac_host_stream_config_t stream_config = {.channels = channels, .bit_resolution = bits, .sample_freq = rate, .alt_setting = alt};
     esp_err_t err = uac_host_device_start(iface, &stream_config);
     printf("  start result: %s (0x%X)\n", err == ESP_OK ? "OK" : "FAILED", err);
     if (err != ESP_OK) {
@@ -94,13 +99,24 @@ static void start_stream(uac_iface_t *iface, uint32_t rate, uint8_t bits, uint8_
     printf("  stop: 0x%X\n", uac_host_device_stop(iface));
 }
 
+static void print_event(uint8_t addr, uint8_t iface_num, const uac_host_driver_event_t event, void *arg)
+{
+    printf("  event: interface %d %s\n", iface_num, event == UAC_HOST_DRIVER_EVENT_RX_CONNECTED ? "RX" :
+           event == UAC_HOST_DRIVER_EVENT_TX_CONNECTED ? "TX" : "other");
+}
+
 int main(int argc, char **argv)
 {
     FILE *file = fopen(argv[1], "rb");
     static uint8_t raw[8192];
     const size_t len = fread(raw, 1, sizeof(raw), file);
     fclose(file);
+#ifdef __SANITIZE_ADDRESS__
+    // an exact-size block, so that a read past the configuration descriptor is reported
+    g_config = (const usb_config_desc_t *)memcpy(malloc(len), raw, len);
+#else
     g_config = (const usb_config_desc_t *)raw;
+#endif
     g_speed = strcmp(argv[2], "high") == 0 ? USB_SPEED_HIGH : USB_SPEED_FULL;
     printf("%s: %zu bytes, %s speed\n", argv[1], len, argv[2]);
 
@@ -108,6 +124,11 @@ int main(int argc, char **argv)
     STAILQ_INIT(&s_uac_driver->uac_devices_tailq);
     STAILQ_INIT(&s_uac_driver->uac_ifaces_tailq);
     s_uac_driver->client_handle = (usb_host_client_handle_t)1;
+    if (argc > 3 && strcmp(argv[3], "check") == 0) {
+        s_uac_driver->user_cb = print_event;
+        printf("  interface check: 0x%X\n", uac_host_interface_check(1, g_config));
+        return 0;
+    }
 
     uac_device_t *uac_device = NULL;
     esp_err_t err = _uac_host_device_add(1, (usb_device_handle_t)1, g_config, &uac_device);
@@ -118,6 +139,16 @@ int main(int argc, char **argv)
 #ifdef PATCHED
     printf("  UAC version 0x%04X, control interface %d\n", uac_device->bcd_adc, uac_device->ctrl_iface_num);
 #endif
+    if (argc > 4 && strcmp(argv[3], "add") == 0) {
+        // Also an interface the walk below skips, such as one without setting 0
+        uac_iface_t *iface = NULL;
+        err = uac_host_interface_add(uac_device, atoi(argv[4]), &iface);
+        printf("  interface %s add: 0x%X\n", argv[4], err);
+        if (err == ESP_OK) {
+            print_interface(iface);
+        }
+        return 0;
+    }
 
     int offset = 0;
     const usb_intf_desc_t *intf = GET_NEXT_INTERFACE_DESC(g_config, g_config->wTotalLength, offset);
@@ -138,7 +169,7 @@ int main(int argc, char **argv)
                     printf("  set volume -30 dB: 0x%X\n", uac_cs_request_set_volume(iface, -30 * 256));
                 }
                 if (argc > 5 && iface->dev_info.type == UAC_STREAM_TX) {
-                    start_stream(iface, atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
+                    start_stream(iface, atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), argc > 6 ? atoi(argv[6]) : 0);
                 }
             }
         }

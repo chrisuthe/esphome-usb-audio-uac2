@@ -22,7 +22,8 @@ class USBAudioMicrophone : public microphone::Microphone,
                            public Parented<USBAudioComponent>,
                            public USBAudioStream {
  public:
-  USBAudioMicrophone(const audio::AudioStreamInfo &stream_info, uint32_t buffer_size) : USBAudioStream(buffer_size) {
+  USBAudioMicrophone(const audio::AudioStreamInfo &stream_info, uint32_t buffer_size)
+      : USBAudioStream(buffer_size), usb_info_(stream_info) {
     this->audio_stream_info_ = stream_info;
   }
 
@@ -34,7 +35,8 @@ class USBAudioMicrophone : public microphone::Microphone,
   void start() override;
   void stop() override;
 
-  audio::AudioStreamInfo get_usb_stream_info() override { return this->audio_stream_info_; }
+  audio::AudioStreamInfo get_configured_stream_info() override { return this->audio_stream_info_; }
+  void set_usb_format(const audio::AudioStreamInfo &usb_info) override;
   void on_stream_state(StreamEvent event) override;
   bool stream_idle() const override { return this->task_idle_; }
 
@@ -55,11 +57,22 @@ class USBAudioMicrophone : public microphone::Microphone,
 
   static void mic_task(void *param);
   void mic_task_loop_();
+  /// One read of the running stream, converted from usb_info and published; carry is the task's cut-off bytes.
+  void read_once_(const audio::AudioStreamInfo &usb_info, size_t &carry);
   void request_(uint8_t set, uint8_t clear);
 
   // The data callback takes a std::vector, so this is reserved once in setup() and only ever resized within its
   // capacity by the mic task.
   std::vector<uint8_t> frame_;
+  // The format of the device's setting, from set_usb_format(); each read is converted from it to the configured
+  // format. The task takes it under format_lock_ when a stream starts.
+  audio::AudioStreamInfo usb_info_;
+  portMUX_TYPE format_lock_ = portMUX_INITIALIZER_UNLOCKED;
+  // Reads land here, 2 read periods of the USB format, when it differs from the configured one; otherwise reads land
+  // in frame_. set_usb_format() frees it and sets the size, and the stream allocates it when it runs; both happen on
+  // the main loop while the task is idle.
+  uint8_t *read_{nullptr};
+  size_t read_size_{0};
   // Created once in setup() and parked between streams.
   StaticTask mic_task_;
   std::atomic<uint8_t> commands_{0};

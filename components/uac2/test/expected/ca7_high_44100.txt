@@ -9,6 +9,7 @@ descriptors/0bda_4f25.bin: 1743 bytes, high speed
     control: bmRequestType 0xA1 bRequest 0x02 wValue 0x0100 wIndex 0x0300 wLength 2 -> 2 bytes
     control: bmRequestType 0xA1 bRequest 0x02 wValue 0x0100 wIndex 0x0300 wLength 74 -> 74 bytes
   interface 1: microphone, 4 alternate setting(s)
+           terminal type 0x0603
     alt 1: format 1, 2 ch, 16-bit in 2 byte(s), endpoint 0x83 mps 28 attr 0x05 interval 1, terminal 19, feature unit 27 vol 0x06 mute 0x01, ep freq ctrl 0
            rates: 44100 48000 88200 96000 176400 192000
            clock 3, feedback endpoint 0x00 mps 0 interval 0
@@ -35,6 +36,7 @@ descriptors/0bda_4f25.bin: 1743 bytes, high speed
     control: bmRequestType 0xA1 bRequest 0x02 wValue 0x0100 wIndex 0x0400 wLength 2 -> 2 bytes
     control: bmRequestType 0xA1 bRequest 0x02 wValue 0x0100 wIndex 0x0400 wLength 74 -> 74 bytes
   interface 2: microphone, 4 alternate setting(s)
+           terminal type 0x0201
     alt 1: format 1, 2 ch, 16-bit in 2 byte(s), endpoint 0x84 mps 28 attr 0x05 interval 1, terminal 20, feature unit 28 vol 0x06 mute 0x01, ep freq ctrl 0
            rates: 44100 48000 88200 96000 176400 192000
            clock 4, feedback endpoint 0x00 mps 0 interval 0
@@ -69,6 +71,7 @@ descriptors/0bda_4f25.bin: 1743 bytes, high speed
     control: bmRequestType 0xA1 bRequest 0x02 wValue 0x0100 wIndex 0x0500 wLength 2 -> 2 bytes
     control: bmRequestType 0xA1 bRequest 0x02 wValue 0x0100 wIndex 0x0500 wLength 74 -> 74 bytes
   interface 3: speaker, 8 alternate setting(s)
+           terminal type 0x0301
     alt 1: format 1, 2 ch, 16-bit in 2 byte(s), endpoint 0x05 mps 28 attr 0x09 interval 1, terminal 13, feature unit 29 vol 0xFE mute 0x01, ep freq ctrl 0
            rates: 44100 48000 88200 96000 176400 192000
            clock 5, feedback endpoint 0x00 mps 0 interval 0
@@ -160,6 +163,7 @@ descriptors/0bda_4f25.bin: 1743 bytes, high speed
     control: bmRequestType 0xA1 bRequest 0x02 wValue 0x0100 wIndex 0x0600 wLength 2 -> 2 bytes
     control: bmRequestType 0xA1 bRequest 0x02 wValue 0x0100 wIndex 0x0600 wLength 74 -> 74 bytes
   interface 4: speaker, 14 alternate setting(s)
+           terminal type 0x0302
     alt 1: format 1, 2 ch, 16-bit in 2 byte(s), endpoint 0x06 mps 248 attr 0x09 interval 1, terminal 14, feature unit 30 vol 0x06 mute 0x01, ep freq ctrl 0
            rates: 44100 48000 88200 96000 176400 192000
            clock 6, feedback endpoint 0x00 mps 0 interval 0

@@ -1,0 +1,72 @@
+descriptors/0d8c_0102.bin: 534 bytes, full speed
+  UAC version 0x0100, control interface 0
+  interface 1: speaker, 5 alternate setting(s)
+           terminal type 0x0301
+    alt 1: format 1, 8 ch, 16-bit in 2 byte(s), endpoint 0x06 mps 784 attr 0x09 interval 1, terminal 1, feature unit 13 vol 0xFE mute 0x01, ep freq ctrl 1
+           rates: 44100 48000
+           clock 0, feedback endpoint 0x00 mps 0 interval 0
+    alt 2: format 1, 2 ch, 16-bit in 2 byte(s), endpoint 0x06 mps 196 attr 0x09 interval 1, terminal 1, feature unit 13 vol 0xFE mute 0x01, ep freq ctrl 1
+           rates: 44100 48000
+           clock 0, feedback endpoint 0x00 mps 0 interval 0
+    alt 3: format 1, 4 ch, 16-bit in 2 byte(s), endpoint 0x06 mps 392 attr 0x09 interval 1, terminal 1, feature unit 13 vol 0xFE mute 0x01, ep freq ctrl 1
+           rates: 44100 48000
+           clock 0, feedback endpoint 0x00 mps 0 interval 0
+    alt 4: format 1, 6 ch, 16-bit in 2 byte(s), endpoint 0x06 mps 584 attr 0x09 interval 1, terminal 1, feature unit 13 vol 0xFE mute 0x01, ep freq ctrl 1
+           rates: 44100 48000
+           clock 0, feedback endpoint 0x00 mps 0 interval 0
+    alt 5: format 1, 2 ch, 16-bit in 2 byte(s), endpoint 0x06 mps 392 attr 0x09 interval 1, terminal 1, feature unit 13 vol 0xFE mute 0x01, ep freq ctrl 1
+           rates: 48000
+           clock 0, feedback endpoint 0x00 mps 0 interval 0
+    control: bmRequestType 0xA1 bRequest 0x82 wValue 0x0201 wIndex 0x0D00 wLength 2 -> 2 bytes
+    control: bmRequestType 0xA1 bRequest 0x83 wValue 0x0201 wIndex 0x0D00 wLength 2 -> 2 bytes
+    control: bmRequestType 0xA1 bRequest 0x84 wValue 0x0201 wIndex 0x0D00 wLength 2 -> 2 bytes
+  volume range: 0x0, 0..0 step 0 (1/256 dB)
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0201 wIndex 0x0D00 wLength 2 data 00 E2
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0202 wIndex 0x0D00 wLength 2 data 00 E2
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0203 wIndex 0x0D00 wLength 2 data 00 E2
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0204 wIndex 0x0D00 wLength 2 data 00 E2
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0205 wIndex 0x0D00 wLength 2 data 00 E2
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0206 wIndex 0x0D00 wLength 2 data 00 E2
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0207 wIndex 0x0D00 wLength 2 data 00 E2
+  set volume -30 dB: 0x0
+  start 48000 Hz, 16-bit, 2 ch:
+    claim: interface 1 alt 2
+    control: bmRequestType 0x01 bRequest 0x0B wValue 0x0002 wIndex 0x0001 wLength 0 data
+    [I][uac-host] Resume Interface 1-2
+    [I][uac-host] Set EP 6 frequency 48000
+    control: bmRequestType 0x22 bRequest 0x01 wValue 0x0100 wIndex 0x0006 wLength 3 data 80 BB 00
+  start result: OK (0x0)
+  streaming alt 2, nominal packet 192 bytes
+  volume range 0..0 step 0 (1/256 dB)
+    control: bmRequestType 0xA1 bRequest 0x82 wValue 0x0201 wIndex 0x0D00 wLength 2 -> 2 bytes
+    control: bmRequestType 0xA1 bRequest 0x83 wValue 0x0201 wIndex 0x0D00 wLength 2 -> 2 bytes
+    control: bmRequestType 0xA1 bRequest 0x84 wValue 0x0201 wIndex 0x0D00 wLength 2 -> 2 bytes
+  volume range 0..0 step 0 (1/256 dB) after query
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0201 wIndex 0x0D00 wLength 2 data 00 00
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0202 wIndex 0x0D00 wLength 2 data 00 00
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0203 wIndex 0x0D00 wLength 2 data 00 00
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0204 wIndex 0x0D00 wLength 2 data 00 00
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0205 wIndex 0x0D00 wLength 2 data 00 00
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0206 wIndex 0x0D00 wLength 2 data 00 00
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0207 wIndex 0x0D00 wLength 2 data 00 00
+    [I][uac-host] Set volume 50%, Interface 1-2
+  set volume 50%: OK
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0100 wIndex 0x0D00 wLength 1 data 00
+    [I][uac-host] Unmute Interface 1-2
+  set mute off: 0x0
+  24000 packets carry 1152000 frames: 24000 of nominal size, 0 one frame longer, 0 one frame shorter
+    control: bmRequestType 0x01 bRequest 0x0B wValue 0x0000 wIndex 0x0001 wLength 0 data
+    [I][uac-host] Suspend Interface 1-0
+  stop: 0x0
+  interface 2: microphone, 1 alternate setting(s)
+           terminal type 0x0201
+    alt 1: format 1, 2 ch, 16-bit in 2 byte(s), endpoint 0x85 mps 200 attr 0x05 interval 1, terminal 10, feature unit 8 vol 0x06 mute 0x01, ep freq ctrl 1
+           rates: 44100 48000
+           clock 0, feedback endpoint 0x00 mps 0 interval 0
+    control: bmRequestType 0xA1 bRequest 0x82 wValue 0x0201 wIndex 0x0800 wLength 2 -> 2 bytes
+    control: bmRequestType 0xA1 bRequest 0x83 wValue 0x0201 wIndex 0x0800 wLength 2 -> 2 bytes
+    control: bmRequestType 0xA1 bRequest 0x84 wValue 0x0201 wIndex 0x0800 wLength 2 -> 2 bytes
+  volume range: 0x0, 0..0 step 0 (1/256 dB)
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0201 wIndex 0x0800 wLength 2 data 00 E2
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0202 wIndex 0x0800 wLength 2 data 00 E2
+  set volume -30 dB: 0x0

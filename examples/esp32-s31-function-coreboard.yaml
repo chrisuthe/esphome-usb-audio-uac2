@@ -1,6 +1,6 @@
 # ESP32-S31-Function-CoreBoard-1 as a Sendspin player on a USB DAC (UAC 2.0, High-Speed).
 # This is the configuration the components were tested with: a Schiit Modi+ (plays from its own clock and steers the
-# host through a feedback endpoint) and a CUBILUX CA7 (set speaker_interface: 4 under uac2 for its headphone jack).
+# host through a feedback endpoint) and a CUBILUX CA7 (usb_audio picks its headphone jack, interface 4).
 # It loads the components from the folder next to this file's copy: put it beside components/ and secrets.yaml, or
 # replace the source with the github:// one from the README.
 # secrets.yaml needs wifi_ssid, wifi_password, api_encryption_key and ota_password.
@@ -78,11 +78,13 @@ usb_audio:
   id: usb_audio_hub
 
 # Replaces usb_audio's USB driver with the UAC 2.0-capable one in components/uac2/usb_host_uac.
-# With no speaker_interface, usb_audio opens the first playback interface the device announces (the Modi+'s is 1).
+# With no speaker_interface and the select on Automatic, usb_audio plays on the device's headphone output, else on its
+# first usable playback interface (the Modi+'s is 1).
 uac2:
 
 speaker:
-  # The device must support this exact format; on a mismatch the log lists the formats it does support
+  # The device must offer this rate; for the sample size and channel count the hub takes the device's nearest
+  # setting, and the speaker converts to it
   - platform: usb_audio
     id: usb_speaker
     sample_rate: ${usb_sample_rate}
@@ -94,6 +96,16 @@ speaker:
     output_speaker: usb_speaker
     sample_rate: ${usb_sample_rate}
     bits_per_sample: 16
+
+select:
+  # Which output of a device with several to play on; the choice is kept over restarts
+  - platform: usb_audio
+    name: "Preferred USB output"
+
+text_sensor:
+  # The output of the connected device that is in use
+  - platform: usb_audio
+    name: "USB output in use"
 
 sendspin:
   id: sendspin_hub

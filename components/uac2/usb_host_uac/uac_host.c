@@ -129,6 +129,8 @@ static const char *TAG = "uac-host";
 #define UAC2_CS_CLOCK_VALID_CONTROL         (0x02)
 #define UAC2_CLOCK_VALID_POLL_MS            (10)
 #define UAC2_CLOCK_VALID_TIMEOUT_MS         (1000)      // longest a stream start waits for a clock that changed rate to be valid again
+#define UAC1_FORMAT_PCM                     0x0001      // wFormatTag of a UAC 1.0 AudioStreaming interface
+#define UAC1_FORMAT_PCM8                    0x0002
 #define UAC2_FORMAT_PCM                     (1 << 0)    // bmFormats of a Type I AudioStreaming interface
 #define UAC2_EP_USAGE_MASK                  (0x30)      // bmAttributes usage type of an isochronous endpoint
 #define UAC2_EP_USAGE_FEEDBACK              (0x10)
@@ -215,6 +217,7 @@ typedef struct uac_interface {
     uint8_t xfer_num;                          /*!< Number of transfers */
     uint8_t packet_num;                        /*!< packets per transfer */
     uint32_t packet_size;                      /*!< floor bytes per isochronous packet (frames_floor × frame_size) */
+    uint32_t packet_size_max;                  /*!< bytes of the largest playback packet, what each one is allocated for */
     uint32_t packet_frame_size;                /*!< bytes per audio frame (channels × subframe_size) */
     uint32_t packets_per_sec;                  /*!< isochronous packets per second: 1000, or up to 8000 on a High-Speed endpoint */
     uint32_t packet_size_frac;                 /*!< remainder in frames/second when dividing sample_rate by packets_per_sec */
@@ -699,28 +702,35 @@ static uint8_t _uac_next_linked_uint_id(const uint8_t *desc, uint8_t unit_id, ui
     int uac_desc_offset = 0;
     const uac_desc_header_t *uac_cs_desc = (const uac_desc_header_t *)header_desc;
     while (uac_cs_desc) {
+        // A descriptor without its subtype, or not wholly inside the block, ends the walk
+        if (uac_cs_desc->bLength < 3 || uac_cs_desc->bLength > total_length - uac_desc_offset) {
+            break;
+        }
         switch (uac_cs_desc->bDescriptorSubtype) {
         case UAC_AC_HEADER:
         case UAC_AC_INPUT_TERMINAL:
             break;
         case UAC_AC_OUTPUT_TERMINAL: {
             const uac_ac_output_terminal_desc_t *output_terminal_desc = (const uac_ac_output_terminal_desc_t *)uac_cs_desc;
-            if (output_terminal_desc->bSourceID == unit_id) {
+            if (output_terminal_desc->bLength >= 8 && output_terminal_desc->bSourceID == unit_id) {
                 return output_terminal_desc->bTerminalID;
             }
             break;
         }
         case UAC_AC_FEATURE_UNIT: {
             const uac_ac_feature_unit_desc_t *feature_unit_desc = (const uac_ac_feature_unit_desc_t *)uac_cs_desc;
-            if (feature_unit_desc->bSourceID == unit_id) {
-                *feat_desc = (uint8_t *)feature_unit_desc;
+            if (feature_unit_desc->bLength >= 5 && feature_unit_desc->bSourceID == unit_id) {
+                if (feature_unit_desc->bLength >= 6) {
+                    // Its users read up to bControlSize
+                    *feat_desc = (uint8_t *)feature_unit_desc;
+                }
                 return feature_unit_desc->bUnitID;
             }
             break;
         }
         case UAC_AC_SELECTOR_UNIT: {
             const uac_ac_selector_unit_desc_t *selector_unit_desc = (const uac_ac_selector_unit_desc_t *)uac_cs_desc;
-            for (int i = 0; i < selector_unit_desc->bNrInPins; i++) {
+            for (int i = 0; 5 + i < selector_unit_desc->bLength && i < selector_unit_desc->bNrInPins; i++) {
                 if (selector_unit_desc->baSourceID[i] == unit_id) {
                     return selector_unit_desc->bUnitID;
                 }
@@ -729,7 +739,7 @@ static uint8_t _uac_next_linked_uint_id(const uint8_t *desc, uint8_t unit_id, ui
         }
         case UAC_AC_MIXER_UNIT: {
             const uac_ac_mixer_unit_desc_t *mixer_unit_desc = (const uac_ac_mixer_unit_desc_t *)uac_cs_desc;
-            for (int i = 0; i < mixer_unit_desc->bNrInPins; i++) {
+            for (int i = 0; 5 + i < mixer_unit_desc->bLength && i < mixer_unit_desc->bNrInPins; i++) {
                 if (mixer_unit_desc->baSourceID[i] == unit_id) {
                     return mixer_unit_desc->bUnitID;
                 }
@@ -756,28 +766,35 @@ static uint8_t _uac_last_linked_uint_id(const uint8_t *desc, uint8_t unit_id, ui
     int uac_desc_offset = 0;
     const uac_desc_header_t *uac_cs_desc = (const uac_desc_header_t *)header_desc;
     while (uac_cs_desc) {
+        // A descriptor without its subtype, or not wholly inside the block, ends the walk
+        if (uac_cs_desc->bLength < 3 || uac_cs_desc->bLength > total_length - uac_desc_offset) {
+            break;
+        }
         switch (uac_cs_desc->bDescriptorSubtype) {
         case UAC_AC_HEADER:
         case UAC_AC_INPUT_TERMINAL:
             break;
         case UAC_AC_OUTPUT_TERMINAL: {
             const uac_ac_output_terminal_desc_t *output_terminal_desc = (const uac_ac_output_terminal_desc_t *)uac_cs_desc;
-            if (output_terminal_desc->bTerminalID == unit_id) {
+            if (output_terminal_desc->bLength >= 8 && output_terminal_desc->bTerminalID == unit_id) {
                 return output_terminal_desc->bSourceID;
             }
             break;
         }
         case UAC_AC_FEATURE_UNIT: {
             const uac_ac_feature_unit_desc_t *feature_unit_desc = (const uac_ac_feature_unit_desc_t *)uac_cs_desc;
-            if (feature_unit_desc->bUnitID == unit_id) {
-                *feat_desc = (uint8_t *)feature_unit_desc;
+            if (feature_unit_desc->bLength >= 5 && feature_unit_desc->bUnitID == unit_id) {
+                if (feature_unit_desc->bLength >= 6) {
+                    // Its users read up to bControlSize
+                    *feat_desc = (uint8_t *)feature_unit_desc;
+                }
                 return feature_unit_desc->bSourceID;
             }
             break;
         }
         case UAC_AC_SELECTOR_UNIT: {
             const uac_ac_selector_unit_desc_t *selector_unit_desc = (const uac_ac_selector_unit_desc_t *)uac_cs_desc;
-            if (selector_unit_desc->bUnitID == unit_id) {
+            if (selector_unit_desc->bLength >= 6 && selector_unit_desc->bUnitID == unit_id) {
                 // for basic audio device, the first source should be microphone
                 return selector_unit_desc->baSourceID[0];
             }
@@ -785,7 +802,7 @@ static uint8_t _uac_last_linked_uint_id(const uint8_t *desc, uint8_t unit_id, ui
         }
         case UAC_AC_MIXER_UNIT: {
             const uac_ac_mixer_unit_desc_t *mixer_unit_desc = (const uac_ac_mixer_unit_desc_t *)uac_cs_desc;
-            if (mixer_unit_desc->bUnitID == unit_id) {
+            if (mixer_unit_desc->bLength >= 6 && mixer_unit_desc->bUnitID == unit_id) {
                 return mixer_unit_desc->baSourceID[0];
             }
             break;
@@ -807,19 +824,66 @@ static uac_ac_feature_unit_desc_t *_uac_host_device_find_feature_unit(const uint
 
     uint8_t unit_id = terminal_id;
     uac_ac_feature_unit_desc_t *feature_unit_desc = NULL;
+    // The step limit stops links that form a cycle
     if (if_input) {
-        while (feature_unit_desc == NULL && unit_id != 0) {
+        for (int step = 0; step < 16 && feature_unit_desc == NULL && unit_id != 0; step++) {
             unit_id = _uac_next_linked_uint_id(header_desc, unit_id, (uint8_t **)&feature_unit_desc);
             ESP_LOGD(TAG, "Input Terminal next linked unit ID %d", unit_id);
         }
     } else {
-        while (feature_unit_desc == NULL && unit_id != 0) {
+        for (int step = 0; step < 16 && feature_unit_desc == NULL && unit_id != 0; step++) {
             unit_id = _uac_last_linked_uint_id(header_desc, unit_id, (uint8_t **)&feature_unit_desc);
             ESP_LOGD(TAG, "Output Terminal last linked unit ID %d", unit_id);
         }
     }
 
     return feature_unit_desc;
+}
+
+/**
+ * @brief Find the wTerminalType of a terminal
+ *
+ * @return Terminal type, 0 if terminal_id is not a terminal
+ */
+static uint16_t _uac_terminal_type(const uint8_t *header_desc, uint8_t terminal_id)
+{
+    const size_t total_length = _uac_ac_total_length(header_desc);
+    int offset = 0;
+    const uac_desc_header_t *desc = (const uac_desc_header_t *)header_desc;
+    while (desc) {
+        // A terminal is read only if it lies inside the block
+        const size_t remaining = total_length - offset;
+        if (remaining >= 6 && desc->bLength >= 6 && desc->bLength <= remaining &&
+                (desc->bDescriptorSubtype == UAC_AC_INPUT_TERMINAL || desc->bDescriptorSubtype == UAC_AC_OUTPUT_TERMINAL)) {
+            // bTerminalID and wTerminalType are at the same offsets in both, in UAC 1.0 and 2.0
+            const uac_ac_input_terminal_desc_t *terminal = (const uac_ac_input_terminal_desc_t *)desc;
+            if (terminal->bTerminalID == terminal_id) {
+                return terminal->wTerminalType;
+            }
+        }
+        desc = (const uac_desc_header_t *)GET_NEXT_DESC(desc, total_length, offset);
+    }
+    return 0;
+}
+
+/**
+ * @brief Follow the path from a terminal to the terminal at its far end
+ *
+ * @return wTerminalType of the far terminal, 0 if the path cannot be followed
+ */
+static uint16_t _uac_far_terminal_type(const uint8_t *header_desc, uint8_t terminal_id, bool playback)
+{
+    uint8_t *feature_desc;
+    uint8_t id = header_desc ? terminal_id : 0;
+    for (int step = 0; step < 16 && id != 0; step++) {
+        id = playback ? _uac_next_linked_uint_id(header_desc, id, &feature_desc) :
+             _uac_last_linked_uint_id(header_desc, id, &feature_desc);
+        const uint16_t type = id ? _uac_terminal_type(header_desc, id) : 0;
+        if (type) {
+            return type;
+        }
+    }
+    return 0;
 }
 
 /**
@@ -843,6 +907,9 @@ static uint8_t _uac2_find_clock_source(const uint8_t *ac_desc, uint8_t terminal_
         int offset = 0;
         const uint8_t *desc = ac_desc;
         while (desc && next_id == 0) {
+            if (desc[0] < 3 || desc[0] > total_length - offset) {
+                break;
+            }
             const uint8_t subtype = desc[2];
             if (hop == 0) {
                 if (subtype == UAC_AC_INPUT_TERMINAL && desc[0] >= 8 && desc[3] == terminal_id) {
@@ -886,6 +953,9 @@ static uint8_t _uac2_clock_source_controls(const uint8_t *ac_desc, uint8_t clock
     int offset = 0;
     const uint8_t *desc = ac_desc;
     while (desc) {
+        if (desc[0] < 3 || desc[0] > total_length - offset) {
+            break;
+        }
         if (desc[2] == UAC2_AC_CLOCK_SOURCE && desc[0] >= 6 && desc[3] == clock_id) {
             return desc[5];
         }
@@ -1003,8 +1073,10 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
     const size_t total_length = config_desc->wTotalLength;
     int iface_alt_offset = 0;
     int iface_alt_idx = 0;
+    bool type_known = false;  // the first setting with a data endpoint decides the direction
 
     iface_desc = usb_parse_interface_descriptor(config_desc, iface_num, 0, &iface_alt_offset);
+    UAC_GOTO_ON_FALSE(iface_desc, ESP_ERR_NOT_FOUND, "No alternate setting 0");
     iface_alt_desc = GET_NEXT_INTERFACE_DESC(iface_desc, total_length, iface_alt_offset);
     // For every alternate setting
     while (iface_alt_desc != NULL) {
@@ -1025,33 +1097,62 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
         int cs_offset = iface_alt_offset;
         cs_desc = GET_NEXT_DESC(iface_alt_desc, total_length, cs_offset);
         bool parse_continue = true;
+        bool unstreamable = false;  // the setting keeps channels 0, which is how the caller tells it cannot be streamed
         while (cs_desc != NULL && parse_continue) {
+            if (cs_desc->bLength > total_length - cs_offset) {
+                // runs past the configuration descriptor
+                break;
+            }
             switch (cs_desc->bDescriptorType) {
             case UAC_CS_INTERFACE: {
+                if (cs_desc->bLength < 3) {
+                    // without its subtype
+                    break;
+                }
                 const uac_desc_header_t *uac_desc = (const uac_desc_header_t *)cs_desc;
                 if (is_uac2) {
                     _uac2_parse_as_desc((const uint8_t *)cs_desc, iface_alt);
+                } else if (uac_desc->bDescriptorSubtype == UAC_AS_GENERAL && uac_desc->bLength < sizeof(uac_as_general_desc_t)) {
+                    ESP_LOGW(TAG, "UAC Interface %d->%d, AS_GENERAL descriptor too short, setting skipped", iface_desc->bInterfaceNumber, iface_alt->alt_idx);
+                    unstreamable = true;
                 } else if (uac_desc->bDescriptorSubtype == UAC_AS_GENERAL) {
                     const uac_as_general_desc_t *as_general_desc = (const uac_as_general_desc_t *)uac_desc;
-                    iface_alt->dev_alt_param.format = as_general_desc->wFormatTag;
                     iface_alt->connected_terminal = as_general_desc->bTerminalLink;
+                    if (as_general_desc->wFormatTag != UAC1_FORMAT_PCM && as_general_desc->wFormatTag != UAC1_FORMAT_PCM8) {
+                        ESP_LOGW(TAG, "UAC Interface %d->%d, format tag 0x%04x is not PCM, setting skipped", iface_desc->bInterfaceNumber, iface_alt->alt_idx, as_general_desc->wFormatTag);
+                        unstreamable = true;
+                    } else {
+                        iface_alt->dev_alt_param.format = as_general_desc->wFormatTag;
+                    }
                 } else if (uac_desc->bDescriptorSubtype == UAC_AS_FORMAT_TYPE) {
                     const uac_as_type_I_format_desc_t *as_format_type_desc = (const uac_as_type_I_format_desc_t *)uac_desc;
-                    if (as_format_type_desc->bFormatType != UAC_FORMAT_TYPE_I) {
-                        ESP_LOGE(TAG, "UAC Format Type %d", as_format_type_desc->bFormatType);
-                        UAC_GOTO_ON_FALSE(0, ESP_ERR_NOT_SUPPORTED, "UAC Format Type not supported");
+                    const uint8_t length = as_format_type_desc->bLength;
+                    if (length >= 4 && as_format_type_desc->bFormatType != UAC_FORMAT_TYPE_I) {
+                        ESP_LOGW(TAG, "UAC Interface %d->%d, format type %d is not I, setting skipped", iface_desc->bInterfaceNumber, iface_alt->alt_idx, as_format_type_desc->bFormatType);
+                        unstreamable = true;
+                    } else if (length < 8 || length < (as_format_type_desc->bSamFreqType == 0 ? 14 : 11)) {
+                        // Type I needs its fixed fields and one rate, or both limits of a range
+                        ESP_LOGW(TAG, "UAC Interface %d->%d, format type descriptor too short, setting skipped", iface_desc->bInterfaceNumber, iface_alt->alt_idx);
+                        unstreamable = true;
+                    }
+                    if (unstreamable) {
+                        break;
                     }
                     iface_alt->dev_alt_param.channels = as_format_type_desc->bNrChannels;
                     iface_alt->dev_alt_param.subframe_size = as_format_type_desc->bSubframeSize;
                     iface_alt->dev_alt_param.bit_resolution = as_format_type_desc->bBitResolution;
-                    // clamp to the array size, otherwise sample_freq[] is read out of bounds later
-                    iface_alt->dev_alt_param.sample_freq_type = as_format_type_desc->bSamFreqType > UAC_FREQ_NUM_MAX ?
-                                                                UAC_FREQ_NUM_MAX : as_format_type_desc->bSamFreqType;
+                    // clamp to the array size, otherwise sample_freq[] is read out of bounds later, and to the rates bLength holds
+                    uint8_t freq_num = MIN(as_format_type_desc->bSamFreqType, UAC_FREQ_NUM_MAX);
+                    if (freq_num > (length - 8) / 3) {
+                        ESP_LOGW(TAG, "UAC Interface %d->%d, only %d of %d sample rates inside the descriptor", iface_desc->bInterfaceNumber, iface_alt->alt_idx, (length - 8) / 3, as_format_type_desc->bSamFreqType);
+                        freq_num = (length - 8) / 3;
+                    }
+                    iface_alt->dev_alt_param.sample_freq_type = freq_num;
                     if (as_format_type_desc->bSamFreqType == 0) {
                         iface_alt->dev_alt_param.sample_freq_lower = (as_format_type_desc->tSamFreq[2] << 16) | (as_format_type_desc->tSamFreq[1] << 8) | as_format_type_desc->tSamFreq[0];
                         iface_alt->dev_alt_param.sample_freq_upper = (as_format_type_desc->tSamFreq[5] << 16) | (as_format_type_desc->tSamFreq[4] << 8) | as_format_type_desc->tSamFreq[3];
                     } else {
-                        for (int i = 0; i < as_format_type_desc->bSamFreqType && i < UAC_FREQ_NUM_MAX; i++) {
+                        for (int i = 0; i < freq_num; i++) {
                             iface_alt->dev_alt_param.sample_freq[i] = (as_format_type_desc->tSamFreq[i * 3 + 2] << 16) | (as_format_type_desc->tSamFreq[i * 3 + 1] << 8) | as_format_type_desc->tSamFreq[i * 3];
                         }
                         if (as_format_type_desc->bSamFreqType > UAC_FREQ_NUM_MAX) {
@@ -1070,6 +1171,10 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
                 parse_continue = false;
                 break;
             case USB_B_DESCRIPTOR_TYPE_ENDPOINT: {
+                if (cs_desc->bLength < USB_EP_DESC_SIZE) {
+                    // without bInterval
+                    break;
+                }
                 ep_desc = (const usb_ep_desc_t *)cs_desc;
                 if (is_uac2 && (ep_desc->bmAttributes & UAC2_EP_USAGE_MASK) == UAC2_EP_USAGE_FEEDBACK) {
                     // An asynchronous device reports its playback rate here; it is not the audio data endpoint
@@ -1099,7 +1204,10 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
                 }
 #endif
                 iface_alt->interval = ep_desc->bInterval;
-                uac_iface->dev_info.type = (ep_desc->bEndpointAddress & UAC_EP_DIR_IN) ? UAC_STREAM_RX : UAC_STREAM_TX;
+                if (!type_known) {
+                    uac_iface->dev_info.type = (ep_desc->bEndpointAddress & UAC_EP_DIR_IN) ? UAC_STREAM_RX : UAC_STREAM_TX;
+                    type_known = true;
+                }
                 uac_ac_feature_unit_desc_t *feature_unit_desc = _uac_host_device_find_feature_unit((uint8_t *)uac_device->cs_ac_desc,
                                                                                                    iface_alt->connected_terminal,
                                                                                                    !(ep_desc->bEndpointAddress & UAC_EP_DIR_IN));
@@ -1150,7 +1258,7 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
                 // we has got enough information to fill the uac_iface_alt_t, so we can break
                 const uac_as_cs_ep_desc_t *cs_ep_desc = (const uac_as_cs_ep_desc_t *)cs_desc;
                 // UAC 2.0 sets the rate on the clock source instead, and a feedback endpoint may still follow
-                if (!is_uac2 && cs_ep_desc->bDescriptorSubtype == UAC_EP_GENERAL) {
+                if (!is_uac2 && cs_ep_desc->bLength >= 4 && cs_ep_desc->bDescriptorSubtype == UAC_EP_GENERAL) {
                     iface_alt->freq_ctrl_supported = cs_ep_desc->bmAttributes & UAC_SAMPLING_FREQ_CONTROL;
                     // some devices (e.g. Jabra Link) place the class-specific endpoint descriptor
                     // BEFORE the standard endpoint descriptor. Only stop once the endpoint has been parsed.
@@ -1166,6 +1274,18 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
                 break;
             }
             cs_desc = GET_NEXT_DESC(cs_desc, total_length, cs_offset);
+        }
+        // uac_host_interface_resume() asserts on the endpoint's direction
+        if (iface_alt->ep_addr == 0) {
+            ESP_LOGW(TAG, "UAC Interface %d->%d, no data endpoint, setting skipped", iface_desc->bInterfaceNumber, iface_alt->alt_idx);
+            unstreamable = true;
+        } else if (((iface_alt->ep_addr & UAC_EP_DIR_IN) ? UAC_STREAM_RX : UAC_STREAM_TX) != uac_iface->dev_info.type) {
+            ESP_LOGW(TAG, "UAC Interface %d->%d, endpoint 0x%02X against the interface's direction, setting skipped", iface_desc->bInterfaceNumber, iface_alt->alt_idx, iface_alt->ep_addr);
+            unstreamable = true;
+        }
+        if (unstreamable) {
+            // the tag and the format type may come in either order
+            memset(&iface_alt->dev_alt_param, 0, sizeof(iface_alt->dev_alt_param));
         }
         // Get next alternate setting
         iface_alt_desc = GET_NEXT_INTERFACE_DESC(iface_alt_desc, total_length, iface_alt_offset);
@@ -1184,6 +1304,14 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
             }
             ESP_LOGD(TAG, "UAC 2.0 Interface %d->%d, clock %d, feedback endpoint 0x%02X", iface_desc->bInterfaceNumber, iface_alt->alt_idx,
                      iface_alt->clock_id, iface_alt->fb_ep_addr);
+        }
+    }
+    for (int i = 0; i < iface_alt_idx; i++) {
+        if (uac_iface->iface_alt[i].connected_terminal) {
+            uac_iface->dev_info.terminal_type = _uac_far_terminal_type((const uint8_t *)uac_device->cs_ac_desc,
+                                                                       uac_iface->iface_alt[i].connected_terminal,
+                                                                       uac_iface->dev_info.type == UAC_STREAM_TX);
+            break;
         }
     }
     uac_iface->state = UAC_INTERFACE_STATE_NOT_INITIALIZED;
@@ -1262,8 +1390,6 @@ static esp_err_t uac_host_interface_check(uint8_t addr, const usb_config_desc_t 
     const usb_intf_desc_t *iface_desc = NULL;
     int iface_offset = 0;
     bool is_uac_interface = false;
-    // The one playback interface to announce, or -1 for all of them
-    const int tx_iface_num = CONFIG_UAC_TX_INTERFACE;
 
     // Get first Interface descriptor
     iface_desc = GET_NEXT_INTERFACE_DESC(config_desc, total_length, iface_offset);
@@ -1274,15 +1400,18 @@ static esp_err_t uac_host_interface_check(uint8_t addr, const usb_config_desc_t 
             is_uac_interface = true;
             const usb_intf_desc_t *iface_alt_desc = GET_NEXT_INTERFACE_DESC(iface_desc, total_length, iface_offset);
             int ep_offset = iface_offset;
-            const usb_ep_desc_t *ep_desc = usb_parse_endpoint_descriptor_by_index(iface_alt_desc, 0, total_length, &ep_offset);
+            const usb_ep_desc_t *ep_desc = NULL;
+            // An interface with only setting 0 has no endpoint to tell its direction
+            if (iface_alt_desc && iface_alt_desc->bInterfaceNumber == iface_desc->bInterfaceNumber) {
+                ep_desc = usb_parse_endpoint_descriptor_by_index(iface_alt_desc, 0, total_length, &ep_offset);
+            }
             if (ep_desc == NULL) {
                 ESP_LOGW(TAG, "No endpoint descriptor found");
             } else if (ep_desc->bEndpointAddress & UAC_EP_DIR_IN) {
                 // notify user about the connected Interfaces
                 uac_host_user_device_callback(addr, iface_desc->bInterfaceNumber, UAC_HOST_DRIVER_EVENT_RX_CONNECTED);
-            } else if (tx_iface_num < 0 || tx_iface_num == iface_desc->bInterfaceNumber) {
+            } else {
                 // notify user about the connected Interfaces
-                // A device with several playback interfaces, such as speakers and headphones, can be held to one of them
                 uac_host_user_device_callback(addr, iface_desc->bInterfaceNumber, UAC_HOST_DRIVER_EVENT_TX_CONNECTED);
             }
             // Skip all alternate settings belonging to the current interface
@@ -1463,15 +1592,16 @@ static esp_err_t uac_host_interface_claim_and_prepare_transfer(uac_iface_t *ifac
 
     UAC_RETURN_ON_ERROR(usb_host_interface_claim(s_uac_driver->client_handle, iface->parent->dev_hdl, iface->dev_info.iface_num,
                                                  iface->cur_alt + 1), "Unable to claim Interface");
-    // alloc a list of usb transfer
-    uint32_t packet_size = iface->iface_alt[iface->cur_alt].ep_mps;
+    // alloc a list of usb transfer. A playback packet is as large as the stream needs; a recording one takes the
+    // endpoint's size, as the host controller requires for IN.
+    uint32_t packet_size = iface->dev_info.type == UAC_STREAM_TX ? iface->packet_size_max : iface->iface_alt[iface->cur_alt].ep_mps;
     iface->xfer_list = calloc(iface->xfer_num, sizeof(usb_transfer_t *));
     UAC_GOTO_ON_FALSE(iface->xfer_list, ESP_ERR_NO_MEM, "Unable to allocate transfer list");
     iface->free_xfer_list = calloc(iface->xfer_num, sizeof(usb_transfer_t *));
     UAC_GOTO_ON_FALSE(iface->free_xfer_list, ESP_ERR_NO_MEM, "Unable to allocate free transfer list");
     for (int i = 0; i < iface->xfer_num; i++) {
         UAC_GOTO_ON_ERROR(usb_host_transfer_alloc(packet_size * iface->packet_num, iface->packet_num, &iface->free_xfer_list[i]),
-                          "Unable to allocate transfer buffer for EP IN");
+                          "Unable to allocate transfer buffer");
     }
     // UAC 2.0 asynchronous stream: one packet at a time is read from the feedback endpoint
     const uac_iface_alt_t *iface_alt = &iface->iface_alt[iface->cur_alt];
@@ -1707,12 +1837,11 @@ static uint32_t _uac_next_tx_packet_bytes(uac_iface_t *iface, uint32_t fb_frames
     uint32_t psize;
     if (fb_frames_q16) {
         // UAC 2.0 asynchronous device: send the whole frames its feedback asks for and carry the fraction over
-        const uint32_t ep_mps = iface->iface_alt[iface->cur_alt].ep_mps;
         iface->fb_accum_q16 += fb_frames_q16;
         psize = (iface->fb_accum_q16 >> 16) * iface->packet_frame_size;
         iface->fb_accum_q16 &= 0xFFFF;
-        if (psize > ep_mps) {
-            psize = ep_mps - ep_mps % iface->packet_frame_size;
+        if (psize > iface->packet_size_max) {
+            psize = iface->packet_size_max;
         }
     } else {
         iface->packet_frac_accum += iface->packet_size_frac;
@@ -2132,20 +2261,29 @@ static esp_err_t _uac_host_device_add(uint8_t addr, usb_device_handle_t dev_hdl,
             uac_device->ctrl_iface_num = iface_desc->bInterfaceNumber;
             // break if all UAC control class specific descriptors are parsed
             while (uac_cs_desc != NULL) {
-                switch (uac_cs_desc->bDescriptorSubtype) {
+                const size_t remaining = total_length - ((const uint8_t *)uac_cs_desc - (const uint8_t *)config_desc);
+                if (uac_cs_desc->bLength > remaining) {
+                    // Cut off by the end of the config descriptor: ends the loop, refuses the device if it had no header yet
+                    UAC_GOTO_ON_FALSE(uac_device->cs_ac_desc, ESP_ERR_INVALID_SIZE, "UAC AC descriptor cut off");
+                    break;
+                }
+                // A descriptor without its subtype is skipped
+                switch (uac_cs_desc->bLength >= 3 ? uac_cs_desc->bDescriptorSubtype : 0) {
                 case UAC_AC_HEADER: {
                     const uac_ac_header_desc_t *header_desc = (const uac_ac_header_desc_t *)uac_cs_desc;
+                    // The header must hold wTotalLength, one byte later in UAC 2.0
+                    UAC_GOTO_ON_FALSE(header_desc->bLength >= 7, ESP_ERR_INVALID_SIZE, "UAC AC header length invalid");
                     if (header_desc->bcdADC != 0x0100 && header_desc->bcdADC != UAC2_BCD_ADC) {
                         ESP_LOGW(TAG, "UAC version 0x%04X not supported", header_desc->bcdADC);
                         free(uac_device);
                         return ESP_ERR_NOT_SUPPORTED;
                     }
+                    UAC_GOTO_ON_FALSE(header_desc->bcdADC != UAC2_BCD_ADC || header_desc->bLength >= 8,
+                                      ESP_ERR_INVALID_SIZE, "UAC AC header length invalid");
                     uac_device->bcd_adc = header_desc->bcdADC;
                     const uint16_t ac_total_length = _uac_ac_total_length((const uint8_t *)header_desc);
-                    // Validate wTotalLength against remaining bytes in config descriptor
-                    size_t remaining = total_length - ((const uint8_t *)uac_cs_desc - (const uint8_t *)config_desc);
-                    UAC_GOTO_ON_FALSE(ac_total_length <= remaining,
-                                      ESP_ERR_INVALID_SIZE, "UAC AC header wTotalLength exceeds config descriptor");
+                    UAC_GOTO_ON_FALSE(ac_total_length >= header_desc->bLength && ac_total_length <= remaining,
+                                      ESP_ERR_INVALID_SIZE, "UAC AC header wTotalLength invalid");
 
                     uint8_t *cs_ac_desc = calloc(ac_total_length, sizeof(uint8_t));
                     UAC_GOTO_ON_FALSE(cs_ac_desc, ESP_ERR_NO_MEM, "Unable to allocate memory for UAC Control CS descriptor");
@@ -2158,7 +2296,7 @@ static esp_err_t _uac_host_device_add(uint8_t addr, usb_device_handle_t dev_hdl,
                     break;
                 }
                 uac_cs_desc = (uac_desc_header_t *)GET_NEXT_DESC(uac_cs_desc, total_length, uac_desc_offset);
-                if (uac_cs_desc->bDescriptorType != UAC_CS_INTERFACE) {
+                if (uac_cs_desc && uac_cs_desc->bDescriptorType != UAC_CS_INTERFACE) {
                     // parse stop if the next descriptor is not UAC class specific interface descriptor
                     break;
                 }
@@ -2189,7 +2327,20 @@ static esp_err_t _uac_host_device_add(uint8_t addr, usb_device_handle_t dev_hdl,
     return ESP_OK;
 
 fail:
-    _uac_host_device_delete(uac_device);
+    // Not in the device list yet, so not _uac_host_device_delete()
+    if (uac_device) {
+        if (uac_device->ctrl_xfer) {
+            usb_host_transfer_free(uac_device->ctrl_xfer);
+        }
+        if (uac_device->ctrl_xfer_done) {
+            vSemaphoreDelete(uac_device->ctrl_xfer_done);
+        }
+        if (uac_device->device_busy) {
+            vSemaphoreDelete(uac_device->device_busy);
+        }
+        free(uac_device->cs_ac_desc);
+        free(uac_device);
+    }
     return ret;
 }
 
@@ -3125,9 +3276,13 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
 
     UAC_RETURN_ON_INVALID_ARG(iface);
     UAC_RETURN_ON_INVALID_ARG(iface->parent);
-    UAC_RETURN_ON_FALSE(stream_config->bit_resolution, ESP_ERR_INVALID_ARG, "Invalid bit resolution");
-    UAC_RETURN_ON_FALSE(stream_config->channels, ESP_ERR_INVALID_ARG, "Invalid number of channels");
+    const uint8_t named_alt = stream_config->alt_setting;
+    if (!named_alt) {
+        UAC_RETURN_ON_FALSE(stream_config->bit_resolution, ESP_ERR_INVALID_ARG, "Invalid bit resolution");
+        UAC_RETURN_ON_FALSE(stream_config->channels, ESP_ERR_INVALID_ARG, "Invalid number of channels");
+    }
     UAC_RETURN_ON_FALSE(stream_config->sample_freq, ESP_ERR_INVALID_ARG, "Invalid sample frequency");
+    UAC_RETURN_ON_FALSE(named_alt <= iface->dev_info.iface_alt_num, ESP_ERR_INVALID_ARG, "Invalid alt setting");
 
     // get the mutex first to change the device/interface state
     UAC_RETURN_ON_ERROR(uac_host_interface_try_lock(iface, DEFAULT_CTRL_XFER_TIMEOUT_MS), "Unable to lock UAC Interface");
@@ -3144,8 +3299,12 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
     // if not exist, return error. If exist, claim the interface and prepare transfer
     iface->cur_alt = UINT8_MAX;
     for (int i = 0; i < iface->dev_info.iface_alt_num; i++) {
-        if (iface->iface_alt[i].dev_alt_param.channels == stream_config->channels &&
-                iface->iface_alt[i].dev_alt_param.bit_resolution == stream_config->bit_resolution) {
+        if (named_alt && i != named_alt - 1) {
+            continue;
+        }
+        if (named_alt ? iface->iface_alt[i].dev_alt_param.channels != 0 :
+                (iface->iface_alt[i].dev_alt_param.channels == stream_config->channels &&
+                 iface->iface_alt[i].dev_alt_param.bit_resolution == stream_config->bit_resolution)) {
             // check if the sample frequency is in the list or in the range
             if (iface->iface_alt[i].dev_alt_param.sample_freq_type > 0) {
                 for (int j = 0; j < iface->iface_alt[i].dev_alt_param.sample_freq_type; j++) {
@@ -3186,7 +3345,7 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
     iface->packet_num = CONFIG_UAC_NUM_PACKETS_PER_URB * (iface->packets_per_sec / 1000);
     // Packet size must contain whole audio frames to preserve sample alignment.
     // For non-integer rates (e.g. 44100 Hz), alternate between floor and ceil frame counts.
-    const uint32_t frame_size = (uint32_t)stream_config->channels * stream_subframe_size;
+    const uint32_t frame_size = (uint32_t)iface->iface_alt[iface->cur_alt].dev_alt_param.channels * stream_subframe_size;
     const uint32_t sample_rate = iface->iface_alt[iface->cur_alt].cur_sampling_freq;
     iface->packet_frame_size = frame_size;
     iface->packet_size = (sample_rate / iface->packets_per_sec) * frame_size;
@@ -3199,6 +3358,15 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
     }
     UAC_GOTO_ON_FALSE((iface->packet_size + (iface->packet_size_frac ? frame_size : 0)) <= iface->iface_alt[iface->cur_alt].ep_mps,
                       ESP_ERR_INVALID_SIZE, "Calculated packet size exceeds endpoint max packet size");
+    // The largest playback packet: one frame over the nominal size, or with feedback the most whole frames a value
+    // stream_fb_xfer_done() takes can carry, within the endpoint's max packet size
+    const uac_iface_alt_t *iface_alt = &iface->iface_alt[iface->cur_alt];
+    uint64_t max_frames = sample_rate / iface->packets_per_sec + (iface->packet_size_frac ? 1 : 0);
+    if (iface_alt->fb_ep_addr && iface_alt->fb_interval >= 1 && iface_alt->fb_interval <= UAC2_FB_INTERVAL_MAX) {
+        const uint32_t nominal_q16 = (uint32_t)(((uint64_t)sample_rate << 16) / iface->packets_per_sec);
+        max_frames = MAX(max_frames, ((uint64_t)nominal_q16 + nominal_q16 / 8 - 1 + 0xFFFF) >> 16);
+    }
+    iface->packet_size_max = (uint32_t)MIN(max_frames, iface_alt->ep_mps / frame_size) * frame_size;
 
     // Claim Interface and prepare transfer
     UAC_GOTO_ON_ERROR(uac_host_interface_claim_and_prepare_transfer(iface), "Unable to claim Interface");

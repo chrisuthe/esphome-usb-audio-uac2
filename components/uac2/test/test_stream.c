@@ -1,7 +1,11 @@
 // Plays through the UAC host driver the way ESPHome's speaker does: writes into the driver's buffer and completes the
 // transfers it submits, with the USB host library and FreeRTOS replaced by stubs.
-// Usage: test_stream DESCRIPTOR.bin|@uac1 full|high RATE BITS CHANNELS sizes|progress|clock|skips|feedback [wrap|novalid]
+// Usage: test_stream DESCRIPTOR.bin|@uac1 full|high RATE BITS CHANNELS sizes|progress|clock|skips|feedback|limit [wrap|novalid]
+//        test_stream DESCRIPTOR.bin|@uac1 full|high RATE BITS CHANNELS alloc [ALT]
 //   sizes     prints how many packets of each size the driver sent, for comparing two builds of the driver
+//   alloc     (driver copy only) prints the buffer each playback transfer is allocated with, then plays as sizes does;
+//             ALT names the alternate setting as ESPHome's hub does
+//   limit     (driver copy only) feeds the largest feedback value the driver takes and checks the packets it sends
 //   progress  (driver copy only) checks the totals of uac_host_device_get_tx_progress() against what the driver
 //             really took, while the writer starves now and then and the device's feedback moves;
 //             wrap starts the totals just below 2^32, so they wrap during the run
@@ -174,7 +178,7 @@ static bool complete_one(void)
 }
 
 // Starts the first playback interface that accepts the format, set up the way ESPHome's hub opens one
-static uac_iface_t *start_speaker(uac_device_t *uac_device, uint32_t rate, uint8_t bits, uint8_t channels)
+static uac_iface_t *start_speaker(uac_device_t *uac_device, uint32_t rate, uint8_t bits, uint8_t channels, uint8_t alt_setting)
 {
     esp_err_t err = ESP_ERR_NOT_FOUND;
     int offset = 0;
@@ -200,7 +204,10 @@ static uac_iface_t *start_speaker(uac_device_t *uac_device, uint32_t rate, uint8
             iface->tx_progress.transfers_taken = 0xFFFFFFF0;
         }
 #endif
-        const uac_host_stream_config_t stream_config = {.channels = channels, .bit_resolution = bits, .sample_freq = rate};
+        uac_host_stream_config_t stream_config = {.channels = channels, .bit_resolution = bits, .sample_freq = rate};
+#ifdef PATCHED
+        stream_config.alt_setting = alt_setting;
+#endif
         err = uac_host_device_start(iface, &stream_config);
         if (err == ESP_OK) {
             const uac_iface_alt_t *alt = &iface->iface_alt[iface->cur_alt];
@@ -583,6 +590,54 @@ static void run_skips(void)
     }
     printf("PASS\n");
 }
+
+// The buffer each playback transfer is allocated with; run.sh checks it against the stream's largest packet
+static void run_alloc(void)
+{
+    for (int i = 0; i < g_iface->xfer_num; i++) {
+        const usb_transfer_t *xfer = g_iface->free_xfer_list[i];
+        if (xfer == NULL || xfer->data_buffer_size != g_iface->free_xfer_list[0]->data_buffer_size) {
+            fail("transfer %d is not allocated as transfer 0 is", i);
+        }
+    }
+    printf("  transfers: %d of %d packets, %zu bytes each\n", g_iface->xfer_num, g_iface->packet_num,
+           g_iface->free_xfer_list[0]->data_buffer_size);
+    run_sizes();
+}
+
+// The largest feedback value the driver takes, for long enough that the carried fraction wraps many times: the
+// stream must send the frames it asks for, in packets no larger than run.sh expects
+static void run_limit(void)
+{
+    const uint32_t nominal_q16 = (uint32_t)(((uint64_t)g_rate << 16) / g_iface->packets_per_sec);
+    const uint32_t value = nominal_q16 + nominal_q16 / 8 - 1;
+    for (g_tick = 0; g_packets < SIZES_PACKETS; g_tick++) {
+        if (g_tick % 97 == 0) {
+            // 16.16 frames per packet in 4 bytes, a unit the driver takes at either speed
+            const uint32_t reads = g_iface->stat_fb_reads;
+            send_feedback_value(value, 4);
+            if (g_iface->stat_fb_reads != reads + 1) {
+                fail("the driver left out a feedback value of 0x%08" PRIX32, value);
+            }
+        }
+        while (g_ring_fill + 1600 <= BUFFER_BYTES) {
+            stream_write(1600);
+        }
+        complete_one();
+    }
+    const uint32_t frames = g_packet_bytes / g_iface->packet_frame_size;
+    const uint32_t asked = (uint32_t)(((uint64_t)g_packets * value) >> 16);
+    if (frames != asked) {
+        fail("%" PRIu32 " packets carry %" PRIu32 " frames, the feedback asked for %" PRIu32, g_packets, frames, asked);
+    }
+    int largest = MAX_PACKET_BYTES;
+    while (largest > 0 && g_size_count[largest] == 0) {
+        largest--;
+    }
+    printf("  limit: feedback 0x%08" PRIX32 ", %" PRIu32 " packets carry %" PRIu32 " frames as asked, largest packet %d bytes "
+           "in %" PRIu32 " of them\n", value, g_packets, frames, largest, g_size_count[largest]);
+    printf("PASS\n");
+}
 #endif
 
 int main(int argc, char **argv)
@@ -641,7 +696,8 @@ int main(int argc, char **argv)
         g_requests[0] = 0;
     }
 #endif
-    g_iface = start_speaker(uac_device, atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
+    const bool alloc_mode = strcmp(argv[6], "alloc") == 0;
+    g_iface = start_speaker(uac_device, atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), alloc_mode && argc > 7 ? atoi(argv[7]) : 0);
 
     if (strcmp(argv[6], "sizes") == 0) {
         run_sizes();
@@ -662,6 +718,14 @@ int main(int argc, char **argv)
     }
     if (strcmp(argv[6], "feedback") == 0) {
         run_feedback();
+        return 0;
+    }
+    if (alloc_mode) {
+        run_alloc();
+        return 0;
+    }
+    if (strcmp(argv[6], "limit") == 0) {
+        run_limit();
         return 0;
     }
 #endif

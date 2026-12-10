@@ -16,13 +16,6 @@ menu "USB Host UAC"
         help
             Max Number of Frequencies each Alt-interface supports. If the device supports more frequencies,
             the driver will only use the first UAC_FREQ_NUM_MAX frequencies.
-    config UAC_TX_INTERFACE
-        int "Playback interface to announce (-1 for all)"
-        default -1
-        range -1 255
-        help
-            A device can have several playback interfaces, such as speakers and headphones, and the application
-            is told about each of them. Set an AudioStreaming interface number to announce only that one.
     config UAC_USB_INTERRUPT_PATH_IN_RAM
         bool "Place the USB host controller driver's interrupt path in RAM"
         default y

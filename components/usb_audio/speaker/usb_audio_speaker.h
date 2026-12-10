@@ -21,7 +21,10 @@ class USBAudioSpeaker : public speaker::Speaker,
                         public USBAudioStream {
  public:
   USBAudioSpeaker(const audio::AudioStreamInfo &stream_info, uint32_t buffer_size, uint32_t write_timeout_ms)
-      : USBAudioStream(buffer_size), usb_stream_info_(stream_info), write_timeout_ms_(write_timeout_ms) {
+      : USBAudioStream(buffer_size),
+        configured_info_(stream_info),
+        write_timeout_ms_(write_timeout_ms),
+        usb_info_(stream_info) {
     this->audio_stream_info_ = stream_info;
   }
 
@@ -41,7 +44,8 @@ class USBAudioSpeaker : public speaker::Speaker,
   void set_volume(float volume) override;
   void set_mute_state(bool mute_state) override;
 
-  audio::AudioStreamInfo get_usb_stream_info() override { return this->usb_stream_info_; }
+  audio::AudioStreamInfo get_configured_stream_info() override { return this->configured_info_; }
+  void set_usb_format(const audio::AudioStreamInfo &usb_info) override;
   void on_stream_state(StreamEvent event) override;
   bool stream_idle() const override { return this->writes_in_flight_ == 0; }
   void on_transfer_taken(const uac_host_tx_progress_t &progress) override;
@@ -55,33 +59,43 @@ class USBAudioSpeaker : public speaker::Speaker,
   void begin_finishing_();
   void stop_();
   size_t play_internal_(const uint8_t *data, size_t length, uint32_t budget_ms);
+  /// Log once that play() cannot play the caller's audio, and wait out the budget.
+  void refuse_audio_(uint32_t budget_ms);
   /// Write silence until a whole USB transfer is padded, so the driver sends a final partial transfer.
   void pad_with_silence_();
   /// Write to the driver, counting the bytes in ring_bytes_ (and in ring_padding_ for silence padding).
   esp_err_t write_(const uint8_t *data, size_t length, uint32_t timeout_ms, bool padding);
-  /// Write samples of audio_sample_bytes each as usb_bytes of the USB stream's larger samples.
-  esp_err_t write_widened_(const uint8_t *data, size_t usb_bytes, size_t audio_sample_bytes, uint32_t timeout_ms);
-  /// Bytes that can be written without filling the driver's ring buffer past buffer_size_.
-  size_t ring_room_() const;
+  /// Convert frames of the caller's audio to the USB format and write them. ESP_ERR_NOT_SUPPORTED if the converter
+  /// cannot make that format.
+  esp_err_t write_converted_(const uint8_t *data, size_t frames, uint8_t audio_sample_bytes, uint8_t audio_channels,
+                             const audio::AudioStreamInfo &usb_info, uint32_t timeout_ms);
+  /// Whole frames of frame_bytes, in bytes, that can be written without filling the driver's ring buffer past limit.
+  size_t ring_room_(uint32_t limit, uint32_t frame_bytes) const;
   bool transfers_in_flight_() const;
   bool has_buffered_data_() const;
   uint32_t audio_tail_bytes_();
   bool flush_tail_();
 
-  // The configured format the USB stream runs with. Callers such as the media pipeline set audio_stream_info_ for
-  // each item, so play() checks it against this instead of reopening the stream with another format. Audio with
-  // narrower samples (16 bits and up) is widened to this format; any other difference is refused.
-  const audio::AudioStreamInfo usb_stream_info_;
+  // The format from the configuration. Callers such as the media pipeline set audio_stream_info_ for each item, so
+  // play() checks it against this instead of reopening the stream with another format. Audio with narrower samples
+  // (16 bits and up) is accepted; any other difference is refused.
+  const audio::AudioStreamInfo configured_info_;
   uint32_t write_timeout_ms_;
-  // Frame-aligned size of each driver write, set in setup().
+  // The format of the device's setting, from set_usb_format(); play() converts the caller's audio to it.
+  // set_usb_format() changes it and the values below it up to ring_limit_ on the main loop while a writer may be in
+  // play() on another task, so both sides hold taken_lock_ for them.
+  audio::AudioStreamInfo usb_info_;
+  // Frame-aligned size of each driver write.
   uint32_t write_chunk_{0};
-  // Bytes in one audio frame. Set in setup().
+  // Bytes in one USB frame.
   uint32_t frame_bytes_{0};
-  // How long one USB transfer plays and how long all the driver keeps in flight play, and the batch of frames
-  // reported at a time; set in setup().
+  // The batch of frames reported at a time.
+  uint32_t report_frames_{0};
+  // The ring buffer is filled to the whole configured frames that fit buffer_size_, in USB bytes.
+  uint32_t ring_limit_{0};
+  // How long one USB transfer plays and how long all the driver keeps in flight play; set in setup().
   uint32_t transfer_us_{0};
   uint32_t in_flight_us_{0};
-  uint32_t report_frames_{0};
   uint32_t pad_remaining_{0};  // Silence still to write while finishing or flushing a tail.
   // Bytes in the driver's ring buffer: added before each write, since the driver can take a transfer inside it, and
   // taken off for each transfer it takes. ring_padding_ is the silence padding at its end.
@@ -109,7 +123,7 @@ class USBAudioSpeaker : public speaker::Speaker,
   std::atomic<uint8_t> writes_in_flight_{0};
   // Set by loop() while it pads a tail; play_internal_() waits instead of writing after the padding.
   std::atomic<bool> flushing_{false};
-  // Set while play() rejects audio in a format other than usb_stream_info_, so the error is logged once.
+  // Set while play() rejects audio it cannot play, so the error is logged once; cleared once audio is written.
   std::atomic<bool> format_mismatch_{false};
   bool finishing_{false};
   // finish() arrived while the stream was still starting.

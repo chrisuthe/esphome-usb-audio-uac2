@@ -1,0 +1,19 @@
+descriptors/0cd4_102e.bin: 251 bytes, full speed
+  UAC version 0x0100, control interface 0
+  interface 1: microphone, 1 alternate setting(s)
+           terminal type 0x0203
+    alt 1: format 1, 1 ch, 16-bit in 2 byte(s), endpoint 0x83 mps 96 attr 0x01 interval 1, terminal 6, feature unit 5 vol 0x00 mute 0x01, ep freq ctrl 0
+           rates: 48000
+           clock 0, feedback endpoint 0x00 mps 0 interval 0
+  interface 2: speaker, 1 alternate setting(s)
+           terminal type 0x0301
+    alt 1: format 1, 2 ch, 16-bit in 2 byte(s), endpoint 0x03 mps 192 attr 0x01 interval 1, terminal 1, feature unit 2 vol 0x06 mute 0x01, ep freq ctrl 1
+           rates: 48000 44100
+           clock 0, feedback endpoint 0x00 mps 0 interval 0
+    control: bmRequestType 0xA1 bRequest 0x82 wValue 0x0201 wIndex 0x0200 wLength 2 -> 2 bytes
+    control: bmRequestType 0xA1 bRequest 0x83 wValue 0x0201 wIndex 0x0200 wLength 2 -> 2 bytes
+    control: bmRequestType 0xA1 bRequest 0x84 wValue 0x0201 wIndex 0x0200 wLength 2 -> 2 bytes
+  volume range: 0x0, 0..0 step 0 (1/256 dB)
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0201 wIndex 0x0200 wLength 2 data 00 E2
+    control: bmRequestType 0x21 bRequest 0x01 wValue 0x0202 wIndex 0x0200 wLength 2 data 00 E2
+  set volume -30 dB: 0x0

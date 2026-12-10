@@ -126,6 +126,7 @@ typedef struct {
     wchar_t iManufacturer[UAC_STR_DESC_MAX_LENGTH];     /*!< Manufacturer string */
     wchar_t iProduct[UAC_STR_DESC_MAX_LENGTH];          /*!< Product string */
     wchar_t iSerialNumber[UAC_STR_DESC_MAX_LENGTH];     /*!< Serial Number string */
+    uint16_t terminal_type;                             /*!< wTerminalType of the far terminal, 0 if unknown */
 } uac_host_dev_info_t;
 
 /**
@@ -187,6 +188,8 @@ typedef struct {
     uint8_t bit_resolution;                              /*!< Audio bit resolution */
     uint32_t sample_freq;                                /*!< Audio sample frequency in Hz. */
     uint16_t flags;                                      /*!< Control flags */
+    uint8_t alt_setting;                                 /*!< Alternate setting to stream, numbered as in uac_host_get_device_alt_param().
+                                                             0 picks one by channels and bit resolution; otherwise those two are ignored. */
 } uac_host_stream_config_t;
 
 /**
