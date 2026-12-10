@@ -140,9 +140,12 @@ echo "ok: named alternate setting"
 capture /tmp/ac3_tag.txt /tmp/parse_new descriptors/0cd4_102e_ac3_tag.bin full 48000 16 2
 expect /tmp/ac3_tag.txt "interface 2: speaker, 1 alternate setting(s)" "alt 1: format 0, 0 ch," "start result: FAILED (0x105)"
 capture /tmp/type3.txt /tmp/parse_new descriptors/0cd4_102e_type3.bin full 48000 16 2
-expect /tmp/type3.txt "interface 2: speaker, 1 alternate setting(s)" "0 ch," "start result: FAILED (0x105)"
+expect /tmp/type3.txt "interface 2: speaker, 1 alternate setting(s)" "alt 1: format 0, 0 ch," "start result: FAILED (0x105)"
 ! grep -q "interface 2 rejected" /tmp/type3.txt \
   || { echo "FAIL: a Type III setting still fails its UAC 1.0 interface"; exit 1; }
+# ac3_tag with setting 1's two class-specific descriptors swapped: the format type comes before the format tag.
+capture /tmp/ac3_reversed.txt /tmp/parse_new descriptors/0cd4_102e_ac3_reversed.bin full 48000 16 2
+expect /tmp/ac3_reversed.txt "interface 2: speaker, 1 alternate setting(s)" "alt 1: format 0, 0 ch," "start result: FAILED (0x105)"
 echo "ok: UAC 1.0 settings that cannot be streamed"
 
 # The driver's playback totals must match what it really took, with and without feedback, at both speeds

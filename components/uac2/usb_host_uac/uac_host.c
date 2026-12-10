@@ -1095,9 +1095,6 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
                         ESP_LOGW(TAG, "UAC Interface %d->%d, format type %d is not I, setting skipped", iface_desc->bInterfaceNumber, iface_alt->alt_idx, as_format_type_desc->bFormatType);
                         unstreamable = true;
                     }
-                    if (unstreamable) {
-                        break;
-                    }
                     iface_alt->dev_alt_param.channels = as_format_type_desc->bNrChannels;
                     iface_alt->dev_alt_param.subframe_size = as_format_type_desc->bSubframeSize;
                     iface_alt->dev_alt_param.bit_resolution = as_format_type_desc->bBitResolution;
@@ -1223,6 +1220,10 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
                 break;
             }
             cs_desc = GET_NEXT_DESC(cs_desc, total_length, cs_offset);
+        }
+        if (unstreamable) {
+            // the tag and the format type may come in either order
+            memset(&iface_alt->dev_alt_param, 0, sizeof(iface_alt->dev_alt_param));
         }
         // Get next alternate setting
         iface_alt_desc = GET_NEXT_INTERFACE_DESC(iface_alt_desc, total_length, iface_alt_offset);
