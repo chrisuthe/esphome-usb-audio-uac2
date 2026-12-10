@@ -16,9 +16,9 @@ The aim is for this repository to become unnecessary: its parts are being offere
 | | Run on hardware |
 | --- | --- |
 | Chip | ESP32-S31 (ESP32-S31-Function-CoreBoard-1), High-Speed USB host port |
-| Software | ESPHome 2026.11.0b4, ESP-IDF 6.1.0, `espressif/usb` 1.4.1 |
+| Software | Earlier runs: ESPHome 2026.11.0b4, ESP-IDF 6.1.0, `espressif/usb` 1.4.1. Runs with no format lines (below): ESPHome 2026.11.2, ESP-IDF 6.1.0, `espressif/usb` version not recorded |
 | Devices | Schiit Modi+ (30BE:100C, asynchronous with a feedback endpoint), CUBILUX CA7 (0BDA:4F25), StarTech ICUSBAUDIO7D (0D8C:0102, UAC 1.0, Full-Speed), a UGREEN USB-C audio adapter cable (UAC 1.0, Full-Speed), an iFi headphone DAC and amplifier (UAC 2.0, High-Speed) |
-| Playback | CA7: 44.1, 48 and 96 kHz at 16 bits, 48 and 96 kHz at 24 bits (see [Formats tested](#formats-tested)). Modi+: 48 kHz, 16-bit. All five: 48 kHz, 16-bit with no format lines, sent to the iFi as 32-bit |
+| Playback | CA7: 44.1, 48 and 96 kHz at 16 bits, 48 and 96 kHz at 24 bits (see [Formats tested](#formats-tested)). Modi+: 48 kHz, 16-bit. All five: 48 kHz, 16-bit with no format lines, sent to the iFi in 32-bit slots |
 | Recording | 48 kHz, 16-bit, stereo, from the CA7's line input |
 
 - **Playback** has had the most use, nearly all of it at 48 kHz, 16-bit: the longest run was 3 hours 39 minutes of
@@ -30,19 +30,21 @@ The aim is for this repository to become unnecessary: its parts are being offere
 - **With no format lines** on the speaker (its defaults: 48 kHz, 16-bit, stereo), each device was plugged in while
   the board ran as a Sendspin player and listened to for about a minute, with no skipped or failed packet in the
   log: the CA7 on its headphone output, setting 1; the StarTech on setting 2; the Modi+ on setting 1, with its
-  feedback endpoint; the UGREEN cable; and the iFi, which only offers 32-bit settings, so the 16-bit audio was sent
-  as 32-bit. The runs in the bullets above and under [Formats tested](#formats-tested) were made earlier, with the
-  format set in the configuration.
-- **The output selector** was built into the firmware and started, and it showed in Home Assistant with the iFi, a
-  DAC with one output, attached; the iFi went on playing. Switching between a device's outputs with the selector
+  feedback endpoint; the UGREEN cable; and the iFi, whose settings all have 32-bit slots, so the 16-bit audio was
+  sent in 32-bit slots. The runs in the bullets above and under [Formats tested](#formats-tested) were made earlier,
+  with the format set in the configuration.
+- **The output selector** was built into the firmware and started, and it showed as an entity with the iFi, a DAC
+  with one output, attached; the iFi went on playing. Switching between a device's outputs with the selector
   while it plays, its choice over a restart, and the text sensor have not been run on hardware yet.
 - **Not run on hardware:** the ESP32-P4, Full-Speed ports (ESP32-S2, ESP32-S3), ESP-IDF 5.x, devices behind a hub,
   and the formats listed as untested under [Formats tested](#formats-tested).
   [minimal.yaml](examples/minimal.yaml) compiles for the ESP32-P4 and the ESP32-S3 with ESP-IDF 5.5.6, which is all
   that is known about them. A device that refuses a rate change, and feedback in any unit but the Modi+'s, have only
   run in the offline tests. So have recording through a device that needs conversion (the microphone's nearest
-  setting and its conversion), samples narrower than their slot (24 bits in 4 bytes), a device that plays mono only,
-  and the ASUS/Realtek card whose descriptor is in the tests.
+  setting and its conversion), a device that plays mono only, and the ASUS/Realtek card whose descriptor is in the
+  tests. Whether samples narrower than their slot (24 bits in 4 bytes) have played on hardware is not known: they
+  have run in the offline tests, and none of the devices whose descriptors are in the tests has them, but how many
+  bits of its 32-bit slots the iFi uses was not recorded and its descriptor was not captured.
 
 UAC 1.0 devices go through the same code as in the original driver, apart from the size of the playback transfers
 (see [What the components change](#what-the-components-change)); the offline tests compare the two on a UAC 1.0
@@ -197,11 +199,11 @@ What follows from it:
   closed its connection several times, and the server then took two minutes to reconnect to the next, working
   firmware.
 
-Untested: 32 bits other than the iFi's minute under [Status](#status) (the CA7 has no 32-bit setting; the Modi+ does
-and comes next), every format on the Modi+ other than 48 kHz, 16-bit, and mono, 8 bits and rates below 44.1 kHz,
-which neither DAC offers. The speaker's own widening (a 16-bit stream into a 24- or 32-bit USB stream) has run on
-hardware only in that minute, 16 into 32 bits: in the 24-bit runs above the samples reached the speaker already 24
-bits wide.
+Untested: 32 bits other than the iFi's minute in 32-bit slots under [Status](#status), where how many of the bits
+the iFi uses is not known (the CA7 has no 32-bit setting; the Modi+ does and comes next), every format on the Modi+
+other than 48 kHz, 16-bit, and mono, 8 bits and rates below 44.1 kHz, which neither DAC offers. The speaker's own
+widening (a 16-bit stream into a 24- or 32-bit USB stream) has run on hardware only in that minute, 16 bits into
+32-bit slots: in the 24-bit runs above the samples reached the speaker already 24 bits wide.
 
 For a real 24-bit stream, the player has to ask the server for 24 bits. At 48 kHz with the `resampler` speaker
 kept, these are the parts of [the example](examples/esp32-s31-function-coreboard.yaml) that change:
