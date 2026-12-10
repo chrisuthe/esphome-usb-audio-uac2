@@ -36,9 +36,12 @@ The aim is for this repository to become unnecessary: its parts are being offere
 - **The output selector** was built into the firmware and started, and it showed as an entity with the iFi, a DAC
   with one output, attached; the iFi went on playing. On the board's web server, with a DAC with one output
   attached, the text sensor showed `interface 1 (speakers)` and the select showed `Automatic`. On the CA7 the select
-  was changed twice while music played, between Speakers and Automatic: each time the sound moved to the other
-  output after a short gap, with no skipped or failed packet in the log, and the text sensor followed. With Speakers
-  chosen, the choice survived a restart. No other device with several outputs has been run with the selector, and
+  was changed twice while music played, between Speakers and Automatic. Each time the log shows the output closed
+  and the other opened and resumed within about a second, with no skipped or failed packet after. At the first
+  switch, to the headphone output, the sound was heard to move after a short gap, and the text sensor then showed
+  `interface 4 (headphones)`; the second was not checked by ear or on the text sensor. After a restart with Speakers
+  chosen, the select showed `Speakers`, the text sensor `interface 3 (speakers)`, and it was heard playing on that
+  output. No other device with several outputs has been run with the selector, and
   Line out and Digital out have not been chosen on a device that has them.
 - **Not run on hardware:** the ESP32-P4, Full-Speed ports (ESP32-S2, ESP32-S3), ESP-IDF 5.x, devices behind a hub,
   and the formats listed as untested under [Formats tested](#formats-tested).
