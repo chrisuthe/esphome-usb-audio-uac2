@@ -153,11 +153,13 @@ expect /tmp/ac3_reversed.txt "interface 2: speaker, 1 alternate setting(s)" "alt
 echo "ok: UAC 1.0 settings that cannot be streamed"
 
 # Descriptors broken on purpose, each described in bad_descriptors.py. The driver copy must refuse or skip what is
-# broken and, under AddressSanitizer, read nothing outside the configuration descriptor.
+# broken and, under AddressSanitizer, read nothing outside the configuration descriptor. A replay that does not end
+# within 10 s counts as stopped.
 python3 bad_descriptors.py /tmp/bad
 bad() { # NAME "ARGS" TEXT...
   name=$1; args=$2; shift 2
-  ASAN_OPTIONS=detect_leaks=0 /tmp/parse_asan /tmp/bad/$name.bin $args > /tmp/bad_$name.txt 2> /tmp/bad_$name.err     || { grep -m3 -E 'ERROR:|Assertion|#0 ' /tmp/bad_$name.err; echo "FAIL: broken descriptor $name stops the driver copy"; exit 1; }
+  ASAN_OPTIONS=detect_leaks=0 timeout 10 /tmp/parse_asan /tmp/bad/$name.bin $args > /tmp/bad_$name.txt 2> /tmp/bad_$name.err     || { status=$?; grep -m3 -E 'ERROR:|Assertion|#0 ' /tmp/bad_$name.err
+         echo "FAIL: broken descriptor $name stops the driver copy (exit $status)"; exit 1; }
   expect /tmp/bad_$name.txt "$@"
 }
 SPEAKER_OFF="alt 1: format 0, 0 ch,"
@@ -178,6 +180,17 @@ done
 bad uac2_clock_cut "high 48000 16 2"
 bad uac2_clock_id_cut "high 48000 16 2"
 echo "ok: units, terminals and clocks that do not fit their descriptor or the AudioControl block are not read"
+bad cycle_playback full "terminal 1, feature unit 0 vol 0x00 mute 0x00"
+bad cycle_capture full "terminal 6, feature unit 0 vol 0x00 mute 0x00"
+echo "ok: unit links that form a cycle are given up"
+for name in ac_cs_2byte as_cs_2byte; do
+  bad $name full
+  tail -n +2 /tmp/bad_$name.txt | diff /tmp/a1_full_tail.txt - > /dev/null || { echo "FAIL: $name differs from a1_full"; exit 1; }
+done
+bad uac2_as_cs_2byte "high 48000 16 2"
+tail -n +2 expected/ca7_high_48000.txt > /tmp/ca7_tail.txt
+tail -n +2 /tmp/bad_uac2_as_cs_2byte.txt | diff /tmp/ca7_tail.txt - > /dev/null   || { echo "FAIL: uac2_as_cs_2byte differs from ca7_high_48000"; exit 1; }
+echo "ok: a 2-byte class-specific descriptor is skipped"
 bad uac2_as_cut high
 bad ep_cut full "$SPEAKER_OFF 0-bit in 0 byte(s), endpoint 0x00"
 echo "ok: a descriptor cut off by the end of the configuration descriptor is not read"

@@ -823,13 +823,14 @@ static uac_ac_feature_unit_desc_t *_uac_host_device_find_feature_unit(const uint
 
     uint8_t unit_id = terminal_id;
     uac_ac_feature_unit_desc_t *feature_unit_desc = NULL;
+    // The step limit stops links that form a cycle
     if (if_input) {
-        while (feature_unit_desc == NULL && unit_id != 0) {
+        for (int step = 0; step < 16 && feature_unit_desc == NULL && unit_id != 0; step++) {
             unit_id = _uac_next_linked_uint_id(header_desc, unit_id, (uint8_t **)&feature_unit_desc);
             ESP_LOGD(TAG, "Input Terminal next linked unit ID %d", unit_id);
         }
     } else {
-        while (feature_unit_desc == NULL && unit_id != 0) {
+        for (int step = 0; step < 16 && feature_unit_desc == NULL && unit_id != 0; step++) {
             unit_id = _uac_last_linked_uint_id(header_desc, unit_id, (uint8_t **)&feature_unit_desc);
             ESP_LOGD(TAG, "Output Terminal last linked unit ID %d", unit_id);
         }
@@ -1103,6 +1104,10 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
             }
             switch (cs_desc->bDescriptorType) {
             case UAC_CS_INTERFACE: {
+                if (cs_desc->bLength < 3) {
+                    // without its subtype
+                    break;
+                }
                 const uac_desc_header_t *uac_desc = (const uac_desc_header_t *)cs_desc;
                 if (is_uac2) {
                     _uac2_parse_as_desc((const uint8_t *)cs_desc, iface_alt);
@@ -2255,7 +2260,8 @@ static esp_err_t _uac_host_device_add(uint8_t addr, usb_device_handle_t dev_hdl,
             uac_device->ctrl_iface_num = iface_desc->bInterfaceNumber;
             // break if all UAC control class specific descriptors are parsed
             while (uac_cs_desc != NULL) {
-                switch (uac_cs_desc->bDescriptorSubtype) {
+                // A descriptor without its subtype is skipped
+                switch (uac_cs_desc->bLength >= 3 ? uac_cs_desc->bDescriptorSubtype : 0) {
                 case UAC_AC_HEADER: {
                     const uac_ac_header_desc_t *header_desc = (const uac_ac_header_desc_t *)uac_cs_desc;
                     // The header must lie inside the config descriptor and hold wTotalLength, one byte later in UAC 2.0

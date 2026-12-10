@@ -142,6 +142,31 @@ def main():
     fix_ac_total(d)
     write(out, "selector_short", d)
 
+    # The speaker's feature unit 2 replaced by a selector unit 2 whose sources are unit 1 and itself: the playback
+    # chain from terminal 1 loops on unit 2
+    d = a1()
+    d[where(d, 0x24, 0x06, 2)] = bytearray([8, 0x24, 0x05, 2, 2, 1, 2, 0])
+    fix_ac_total(d)
+    write(out, "cycle_playback", d)
+
+    # The microphone's feature unit 5 replaced by a selector unit 5 whose first source is itself: the capture chain
+    # from terminal 6 loops on unit 5
+    d = a1()
+    d[where(d, 0x24, 0x06, 5)] = bytearray([7, 0x24, 0x05, 5, 1, 5, 0])
+    fix_ac_total(d)
+    write(out, "cycle_capture", d)
+
+    # A 2-byte class-specific interface descriptor ending the configuration descriptor: after the AudioControl
+    # descriptors of ac_last, after the A1 speaker's last setting (the HID interfaces cut), and after the CA7's last
+    # setting (its HID interface cut)
+    d = a1()
+    start, end = interface(d, 0, 0), interface(d, 1, 0)
+    write(out, "ac_cs_2byte", d[:start] + d[end:] + d[start:end] + [bytearray([2, 0x24])])
+    d = a1()
+    write(out, "as_cs_2byte", d[: interface(d, 3, 0)] + [bytearray([2, 0x24])])
+    d = ca7()
+    write(out, "uac2_as_cs_2byte", d[: interface(d, 5, 0)] + [bytearray([2, 0x24])])
+
     # Clock source 6 moved to the end of the AudioControl block, which is cut to keep 5 of its 8 bytes (bmControls
     # outside), then 3 (bClockID outside)
     for name, cut in (("uac2_clock_cut", 3), ("uac2_clock_id_cut", 5)):
