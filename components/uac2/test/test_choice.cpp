@@ -2,13 +2,16 @@
 // on saved descriptors replayed through the driver copy.
 // Usage: test_choice, from the test directory
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 #include <vector>
 
 #include "choice_desc.h"
+#include "convert.h"
 #include "format_choice.h"
 
 using namespace esphome::usb_audio;
@@ -239,12 +242,62 @@ static void test_offers() {
   check("offers: ignores setting 32", o.bits_count + o.rate_count, 0);
 }
 
+// Converts `in` and compares the bytes written and the count. Bytes past the output must stay untouched.
+static void check_convert(const char *name, uint8_t src_bytes, uint8_t src_channels, std::vector<uint8_t> in,
+                          uint8_t dst_bytes, uint8_t dst_channels, const std::vector<uint8_t> &want,
+                          bool in_place = false) {
+  size_t frames = in.size() / (src_bytes * src_channels);
+  std::vector<uint8_t> buf(in);
+  buf.resize(std::max(in.size(), want.size()) + 4, 0xEE);
+  std::vector<uint8_t> out(want.size() + 4, 0xEE);
+  uint8_t *dst = in_place ? buf.data() : out.data();
+  size_t n = convert_frames(buf.data(), src_bytes, src_channels, dst, dst_bytes, dst_channels, frames);
+  if (n != want.size())
+    fail("%s: wrote %zu bytes, expected %zu", name, n, want.size());
+  for (size_t i = 0; i < want.size(); i++) {
+    if (dst[i] != want[i])
+      fail("%s: byte %zu is 0x%02X, expected 0x%02X", name, i, dst[i], want[i]);
+  }
+  if (!in_place && out[want.size()] != 0xEE)
+    fail("%s: wrote past the output", name);
+  printf("ok: %s\n", name);
+}
+
+static void test_convert() {
+  check_convert("convert: 16 to 24 stereo", 2, 2, {0x34, 0x12, 0xCD, 0xAB}, 3, 2, {0x00, 0x34, 0x12, 0x00, 0xCD, 0xAB});
+  check_convert("convert: 16 to 32 stereo", 2, 2, {0x34, 0x12, 0xCD, 0xAB}, 4, 2,
+                {0x00, 0x00, 0x34, 0x12, 0x00, 0x00, 0xCD, 0xAB});
+  check_convert("convert: 24 to 16 stereo", 3, 2, {0x56, 0x34, 0x12, 0x01, 0xEF, 0xCD}, 2, 2, {0x34, 0x12, 0xEF, 0xCD});
+  check_convert("convert: stereo to mono", 2, 2, {0xE8, 0x03, 0x30, 0xF8}, 2, 1, {0x0C, 0xFE});
+  check_convert("convert: mono floor, positive", 2, 2, {0x01, 0x00, 0x02, 0x00}, 2, 1, {0x01, 0x00});
+  check_convert("convert: mono floor, negative", 2, 2, {0xFF, 0xFF, 0xFE, 0xFF}, 2, 1, {0xFE, 0xFF});
+  check_convert("convert: mono no overflow, 16-bit", 2, 2, {0xFF, 0x7F, 0xFF, 0x7F}, 2, 1, {0xFF, 0x7F});
+  check_convert("convert: mono no overflow, 32-bit", 4, 2, {0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F}, 4, 1,
+                {0xFF, 0xFF, 0xFF, 0x7F});
+  check_convert("convert: mono to stereo", 2, 1, {0x34, 0x12}, 2, 2, {0x34, 0x12, 0x34, 0x12});
+  check_convert("convert: both at once", 2, 2, {0xE8, 0x03, 0x30, 0xF8}, 4, 1, {0x00, 0x00, 0x0C, 0xFE});
+  std::vector<uint8_t> same = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+  check_convert("convert: equal formats", 3, 2, same, 3, 2, same);
+  check_convert("convert: in place", 3, 2, {0x56, 0x34, 0x12, 0x01, 0xEF, 0xCD}, 2, 2, {0x34, 0x12, 0xEF, 0xCD}, true);
+
+  const uint8_t in[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+  const uint8_t sizes[][4] = {{1, 2, 2, 2}, {2, 2, 5, 2}, {0, 2, 2, 2}, {2, 3, 2, 2}, {2, 2, 2, 0}, {2, 2, 2, 3}};
+  for (const auto &s : sizes) {
+    uint8_t out[16];
+    memset(out, 0xEE, sizeof(out));
+    if (convert_frames(in, s[0], s[1], out, s[2], s[3], 2) != 0 || out[0] != 0xEE || out[15] != 0xEE)
+      fail("convert: unsupported sizes write nothing: %u bytes x %u ch to %u bytes x %u ch", s[0], s[1], s[2], s[3]);
+  }
+  printf("ok: convert: unsupported sizes write nothing\n");
+}
+
 int main() {
   test_alts();
   test_output();
   test_kinds();
   test_descriptors();
   test_offers();
+  test_convert();
   printf("PASS\n");
   return 0;
 }
