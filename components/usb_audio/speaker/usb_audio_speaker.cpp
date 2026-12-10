@@ -27,7 +27,8 @@ static constexpr size_t CONVERT_BYTES = 960;
 static constexpr uint8_t MIN_WIDENED_BITS = 16;
 
 void USBAudioSpeaker::setup() {
-  this->set_usb_format(this->configured_info_);
+  // The configured format, unless the hub opened a device before this setup() ran.
+  this->set_usb_format(this->usb_info_);
   // The driver groups its packets into transfers of CONFIG_UAC_NUM_PACKETS_PER_URB milliseconds and keeps
   // CONFIG_UAC_NUM_ISOC_URBS of them in flight. How many bytes a transfer takes is the driver's to say.
   this->transfer_us_ = CONFIG_UAC_NUM_PACKETS_PER_URB * 1000;

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <functional>
 #include <initializer_list>
+#include <string>
 #include <vector>
 
 #include "esphome/components/usb_audio/usb_audio.h"
@@ -71,6 +72,8 @@ static struct FakeDriver {
   std::function<esp_err_t(uint8_t alt)> start_result;
   // Runs once, inside the next uac_host_get_device_alt_param()
   std::function<void()> on_alt_param;
+  // Interfaces opened and closed, and the platform told a format, in order
+  std::string trace;
 } g_driver;
 
 static const FakeInterface *find_interface(uint8_t number) {
@@ -128,6 +131,7 @@ esp_err_t uac_host_device_open(const uac_host_device_config_t *config, uac_host_
       h = uac_interface{iface, true, config->callback, config->callback_arg};
       g_driver.open_handles++;
       g_driver.last_open_buffer = config->buffer_size;
+      g_driver.trace += "open " + std::to_string(iface->number) + ";";
       *handle = &h;
       return ESP_OK;
     }
@@ -141,6 +145,7 @@ esp_err_t uac_host_device_close(uac_host_device_handle_t handle) {
   handle->open = false;
   g_driver.open_handles--;
   g_driver.close_calls++;
+  g_driver.trace += "close " + std::to_string(handle->iface->number) + ";";
   return ESP_OK;
 }
 
@@ -219,6 +224,8 @@ class TestHub : public USBAudioComponent {
     const uac_host_device_handle_t handle = this->endpoint_(endpoint).handle;
     return handle != nullptr && valid(handle) ? handle->iface->number : 0;
   }
+  uint8_t output_count() const { return this->output_count_; }
+  bool lists(uint8_t iface) const { return this->output_index_(iface) >= 0; }
 };
 
 // Behaves towards the hub as the speaker and microphone do
@@ -229,6 +236,7 @@ class FakePlatform : public USBAudioStream {
   void set_usb_format(const audio::AudioStreamInfo &usb_info) override {
     this->usb = usb_info;
     this->told++;
+    g_driver.trace += "told;";
   }
   void on_stream_state(StreamEvent event) override {
     this->last = event;
@@ -244,7 +252,7 @@ class FakePlatform : public USBAudioStream {
     }
     this->running = false;
   }
-  bool stream_idle() const override { return true; }
+  bool stream_idle() const override { return !this->busy; }
   void resume() {
     this->requested = true;
     this->hub_.resume(this->endpoint_);
@@ -257,6 +265,8 @@ class FakePlatform : public USBAudioStream {
   StreamEvent last{StreamEvent::RUNNING};
   bool running{false};
   bool requested{false};
+  // A writer is still inside the platform
+  bool busy{false};
 
  protected:
   TestHub &hub_;
@@ -361,9 +371,9 @@ static void expect_start(uint8_t alt, uint32_t rate) {
          g_driver.last_start.alt_setting, g_driver.last_start.sample_freq, alt, rate);
 }
 
-static void expect_warning(const char *what) {
-  if (warnings() == 0)
-    fail("no WARNING was logged for %s", what);
+static void expect_warning(const char *text) {
+  if (host_log_warnings.find(text) == std::string::npos)
+    fail("no WARNING says \"%s\"; the warnings were:\n%s", text, host_log_warnings.c_str());
 }
 
 static void test_default_output() {
@@ -407,7 +417,7 @@ static void test_config_line_absent() {
   f.announce_all();
   pump(f.hub);
   expect_open(f, 4, 1);
-  expect_warning("a speaker_interface the device lacks");
+  expect_warning("speaker_interface 9 is not a usable output of this device; using interface 4 (headphones)");
   f.done();
 }
 
@@ -449,9 +459,10 @@ static void test_selector_without_effect() {
     f.hub.set_output_preference(OutputKind::LINE_OUT);
     pump(f.hub);
     expect_open(f, 4, 1);
+    // Pin: the hub before this task made no close call here either
     if (g_driver.close_calls != closes)
       fail("%d close calls for a selector kind the device lacks", g_driver.close_calls - closes);
-    expect_warning("a selector kind the device lacks");
+    expect_warning("No usable line out on this device; using interface 4 (headphones)");
     f.done();
   }
   {
@@ -518,7 +529,7 @@ static void test_setting_dropped() {
   f.speaker.resume();
   pump(f.hub);
   expect_start(1, 48000);
-  expect_warning("a dropped setting");
+  expect_warning("Speaker interface 4 setting 1 did not start; dropping it");
   f.speaker.resume();
   pump(f.hub);
   expect_start(3, 48000);
@@ -535,7 +546,11 @@ static void test_nothing_starts() {
   f.announce_all();
   pump(f.hub);
   g_driver.start_result = [](uint8_t alt) { return ESP_ERR_NOT_SUPPORTED; };
+  int opens = 0;
   for (int i = 0; i < 10; i++) {
+    // Each resume starts one setting: three on each of the two outputs, then none is left
+    if (i == 7)
+      opens = g_driver.open_calls;
     f.speaker.resume();
     pump(f.hub);
   }
@@ -543,7 +558,11 @@ static void test_nothing_starts() {
     fail("the platform last heard %u, FAILED was expected", static_cast<unsigned>(f.speaker.last));
   if (g_driver.open_calls >= 40)
     fail("%d open calls", g_driver.open_calls);
-  if (g_driver.open_handles > 1)
+  if (g_driver.start_calls != 6)
+    fail("%d start calls, 6 were expected", g_driver.start_calls);
+  if (g_driver.open_calls != opens)
+    fail("%d open calls over the last three resumes", g_driver.open_calls - opens);
+  if (g_driver.open_handles != 0)
     fail("%d handles are open", g_driver.open_handles);
   f.done();
 }
@@ -563,6 +582,7 @@ static void test_unplug_during_probe() {
       unplug();
     }
     pump(f.hub);
+    // Pin, after a probe: the hub before this task left no handle open either
     if (g_driver.open_handles != 0)
       fail("%d handles are open after the device went away %s a probe", g_driver.open_handles,
            inside ? "inside" : "after");
@@ -570,6 +590,97 @@ static void test_unplug_during_probe() {
     f.announce_all();
     pump(f.hub);
     expect_open(f, 4, 1);
+    f.done();
+  }
+}
+
+// The driver refuses a setting whose packets exceed its endpoint's max packet size
+static void test_setting_too_large() {
+  Fixture f("setting too large", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  g_driver.start_result = [](uint8_t alt) { return alt == 1 ? ESP_ERR_INVALID_SIZE : ESP_OK; };
+  f.speaker.resume();
+  pump(f.hub);
+  expect_start(1, 48000);
+  expect_warning("Speaker interface 4 setting 1 did not start; dropping it");
+  f.speaker.resume();
+  pump(f.hub);
+  expect_start(3, 48000);
+  if (g_driver.last_start_iface != 4)
+    fail("interface %u was started, 4 was expected", g_driver.last_start_iface);
+  if (!f.speaker.running)
+    fail("the platform was not told the stream runs");
+  f.done();
+}
+
+// A switch closes the open output only once the platform is idle, and tells it the new format only after the close
+static void test_switch_waits_for_the_platform() {
+  Fixture f("switch waits for the platform", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 4, 1);
+  const int closes = g_driver.close_calls;
+  const int told = f.speaker.told;
+  g_driver.trace.clear();
+  f.speaker.busy = true;
+  f.hub.set_output_preference(OutputKind::SPEAKERS);
+  for (int i = 0; i < 5; i++) {
+    while (f.hub.run_one_op()) {
+    }
+    f.hub.loop();
+    g_time_ms += 10;
+  }
+  if (g_driver.close_calls != closes)
+    fail("%d close calls while the platform was busy", g_driver.close_calls - closes);
+  if (f.speaker.told != told)
+    fail("the platform was told a format %d times while busy", f.speaker.told - told);
+  f.speaker.busy = false;
+  pump(f.hub);
+  if (g_driver.trace != "close 4;told;open 3;")
+    fail("the driver and the platform saw \"%s\", \"close 4;told;open 3;\" was expected", g_driver.trace.c_str());
+  expect_open(f, 3, 1);
+  f.done();
+}
+
+// The device goes away while the open output closes for a switch, or while an output is probed. Another device then
+// comes at the same address with other interface numbers, as when DACs are swapped.
+static void test_unplug_while_closing_or_probing() {
+  for (const bool probing : {false, true}) {
+    Fixture f("unplug while closing or probing", device_a());
+    f.setup();
+    f.announce_all();
+    if (probing) {
+      f.hub.loop();
+      g_driver.on_alt_param = unplug;
+      f.hub.run_one_op();
+    } else {
+      pump(f.hub);
+      expect_open(f, 4, 1);
+      f.hub.set_output_preference(OutputKind::SPEAKERS);
+      f.hub.loop();
+      unplug();
+    }
+    pump(f.hub);
+    if (g_driver.open_handles != 0)
+      fail("%d handles are open after the device went away while %s", g_driver.open_handles,
+           probing ? "probing" : "closing");
+    const std::vector<uac_host_dev_alt_param_t> alts = {alt(2, 2, 16)};
+    g_driver.interfaces = {{5, false, SPEAKER_TERMINAL, alts}, {6, false, SPEAKER_TERMINAL, alts}};
+    g_driver.present = true;
+    f.announce_all();
+    pump(f.hub);
+    expect_open(f, 5, 1);
+    if (f.hub.lists(3) || f.hub.lists(4) || f.hub.output_count() != 2)
+      fail("the hub lists %u outputs, interface 3 %s and interface 4 %s", f.hub.output_count(),
+           f.hub.lists(3) ? "among them" : "not", f.hub.lists(4) ? "among them" : "not");
+    f.speaker.resume();
+    pump(f.hub);
+    if (!f.speaker.running || g_driver.last_start_iface != 5)
+      fail("interface %u was started, 5 was expected to run", g_driver.last_start_iface);
+    expect_open(f, 5, 1);
     f.done();
   }
 }
@@ -585,8 +696,7 @@ static void test_rate_missing() {
     fail("the platform last heard %u, FAILED was expected", static_cast<unsigned>(f.speaker.last));
   if (g_driver.start_calls != 0)
     fail("%d start calls", g_driver.start_calls);
-  if (host_log_warnings.find("44100") == std::string::npos)
-    fail("no WARNING names 44100; the warnings were:\n%s", host_log_warnings.c_str());
+  expect_warning("Speaker interface 3 does not offer 48000 Hz, only 44100 Hz");
   f.done();
 }
 
@@ -597,7 +707,7 @@ static void test_narrowing_is_said() {
   f.announce_all();
   pump(f.hub);
   expect_told(f, 16, 2, 48000);
-  expect_warning("24-bit audio sent as 16-bit");
+  expect_warning("24-bit audio is sent as 16-bit");
   f.done();
 }
 
@@ -607,7 +717,7 @@ static void test_mixing_down_is_said() {
   f.announce_all();
   pump(f.hub);
   expect_told(f, 16, 1, 48000);
-  expect_warning("stereo audio mixed down to mono");
+  expect_warning("Stereo audio is mixed down to mono");
   f.done();
 }
 
@@ -641,6 +751,9 @@ int main() {
   test_setting_dropped();
   test_nothing_starts();
   test_unplug_during_probe();
+  test_setting_too_large();
+  test_switch_waits_for_the_platform();
+  test_unplug_while_closing_or_probing();
   test_rate_missing();
   test_narrowing_is_said();
   test_mixing_down_is_said();

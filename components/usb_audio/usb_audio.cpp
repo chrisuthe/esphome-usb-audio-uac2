@@ -796,6 +796,14 @@ void USBAudioComponent::queue_controls_() {
 }
 
 void USBAudioComponent::handle_disconnect_(uac_host_device_handle_t handle) {
+  auto &speaker = this->endpoint_(Endpoint::SPEAKER);
+  if (handle != nullptr && (handle == speaker.closing || this->probe_pending_)) {
+    // The device went away while its output closed or another was probed; its list goes with it.
+    this->clear_outputs_();
+    if (handle == speaker.closing) {
+      return;
+    }
+  }
   for (size_t i = 0; i < this->endpoints_.size(); i++) {
     auto &ep = this->endpoints_[i];
     if (handle != nullptr && ep.handle.load() == handle) {
@@ -990,8 +998,9 @@ void USBAudioComponent::run_op_(const Op &op) {
         result.ok = err == ESP_OK;
         // The host cannot allocate the endpoint's pipe, for example when its max packet size exceeds the USB FIFO, or
         // the driver refuses the named setting.
-        result.rejected = err == ESP_ERR_NOT_SUPPORTED ||
-                          (op.alt != 0 && (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG));
+        result.rejected =
+            err == ESP_ERR_NOT_SUPPORTED ||
+            (op.alt != 0 && (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_SIZE));
         if (!result.ok) {
           ESP_LOGW(TAG, "Failed to start %s stream: %s", LOG_STR_ARG(name), esp_err_to_name(err));
         }

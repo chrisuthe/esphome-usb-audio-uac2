@@ -54,6 +54,9 @@ class TestSpeaker : public USBAudioSpeaker {
  public:
   using USBAudioSpeaker::USBAudioSpeaker;
   uint32_t counted() const { return this->ring_bytes_; }
+#ifndef STOCK_SPEAKER
+  uint32_t fill_limit() const { return this->ring_limit_; }
+#endif
 };
 
 // The driver as the speaker meets it through the hub: a buffer it takes whole transfers from, a few transfers it can
@@ -632,6 +635,44 @@ static void test_writer_waiting_across_a_format_change() {
   printf("ok: %s\n", g_test);
 }
 
+#ifndef STOCK_SPEAKER
+// The hub can open a device and set its format before the speaker's setup() runs: ESPHome runs the loop() of the
+// components set up so far while a later one waits. setup() keeps the format the hub set.
+static void test_setup_keeps_the_hub_format() {
+  const audio::AudioStreamInfo info(16, 2, 48000);
+  const audio::AudioStreamInfo usb(32, 2, 48000);
+  USBAudioComponent hub;
+  TestSpeaker speaker(info, BUFFER_BYTES, 100);
+  speaker.set_parent(&hub);
+  new_test("setup keeps the format the hub set", speaker);
+  speaker.set_usb_format(usb);
+  speaker.setup();
+  if (speaker.fill_limit() != 12800) {
+    fail("the fill limit is %" PRIu32 " bytes, 12800 were expected", speaker.fill_limit());
+  }
+  g_driver.buffer_bytes = 12800;
+  g_driver.transfer_bytes = usb.frames_to_bytes(144);
+  g_driver.frame_bytes = usb.frames_to_bytes(1);
+  start_stream(speaker);
+  const uint32_t frames = 720;  // five transfers
+  const size_t in_total = info.frames_to_bytes(frames);
+  g_sent.clear();
+  size_t written = 0;
+  for (int i = 0; i < 200 && written < in_total; i++) {
+    written += speaker.play(g_audio + written, in_total - written, 0);
+    g_driver.complete();
+    speaker.loop();
+    g_time_ms += 3;
+  }
+  if (g_sent.size() != usb.frames_to_bytes(frames)) {
+    fail("the driver got %zu bytes for %" PRIu32 " frames, %zu were expected", g_sent.size(), frames,
+         usb.frames_to_bytes(frames));
+  }
+  expect_finish_stops(speaker);
+  printf("ok: %s\n", g_test);
+}
+#endif
+
 int main() {
   test_count_follows_the_driver();
 #ifndef STOCK_SPEAKER
@@ -641,6 +682,7 @@ int main() {
   test_other_formats_are_refused();
   test_hub_sets_the_usb_format();
   test_writer_waiting_across_a_format_change();
+  test_setup_keeps_the_hub_format();
 #endif
   test_volume_change_while_playing();
   printf("PASS\n");
