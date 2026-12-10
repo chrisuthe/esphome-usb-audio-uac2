@@ -232,6 +232,14 @@ capture /tmp/speaker.txt /tmp/test_speaker
 expect /tmp/speaker.txt "PASS"
 grep '^ok:' /tmp/speaker.txt | sed 's/^ok: /ok: speaker: /'
 
+# The hub's choice of output and setting, against a model of the driver and the platforms
+g++ -std=gnu++20 -Wall -Wno-unused-function -Ihub_stubs -Iesphome_stubs -I/tmp/inc -Istubs -I"$USB/include" \
+  -I../usb_host_uac/include test_hub.cpp ../../usb_audio/usb_audio.cpp -o /tmp/test_hub \
+  2> /tmp/test_hub.warn || { cat /tmp/test_hub.warn; exit 1; }
+capture /tmp/hub.txt /tmp/test_hub
+expect /tmp/hub.txt "PASS"
+grep '^ok:' /tmp/hub.txt | sed 's/^ok: /ok: hub: /'
+
 # usb_audio without its uac2 entry must be rejected when the configuration is checked, with a message that names the
 # fix. Otherwise the build takes Espressif's driver and stops in the compiler, on functions that driver lacks.
 # The input is the minimal example with that one line removed; the example itself must stay valid.

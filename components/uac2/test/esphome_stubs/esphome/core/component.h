@@ -1,5 +1,5 @@
 #pragma once
-// Stand-in for ESPHome's Component: just enough for the speaker test to drive loop() itself.
+// Stand-in for ESPHome's Component: just enough for the speaker and hub tests to drive loop() themselves.
 namespace esphome {
 
 struct LogString;
@@ -19,6 +19,7 @@ class Component {
   void enable_loop() { this->loop_enabled = true; }
   void disable_loop() { this->loop_enabled = false; }
   void enable_loop_soon_any_context() { this->loop_enabled = true; }
+  void mark_failed(const LogString *message = nullptr) {}
   bool loop_enabled{true};
 };
 

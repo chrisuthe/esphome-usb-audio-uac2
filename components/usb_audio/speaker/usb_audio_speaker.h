@@ -44,7 +44,7 @@ class USBAudioSpeaker : public speaker::Speaker,
   void set_volume(float volume) override;
   void set_mute_state(bool mute_state) override;
 
-  audio::AudioStreamInfo get_usb_stream_info() override { return this->configured_info_; }
+  audio::AudioStreamInfo get_configured_stream_info() override { return this->configured_info_; }
   void set_usb_format(const audio::AudioStreamInfo &usb_info) override;
   void on_stream_state(StreamEvent event) override;
   bool stream_idle() const override { return this->writes_in_flight_ == 0; }

@@ -8,6 +8,7 @@
 #include <atomic>
 
 #include "esphome/components/audio/audio.h"
+#include "esphome/components/usb_audio/format_choice.h"
 #include "esphome/core/component.h"
 #include "esphome/core/static_task.h"
 
@@ -41,8 +42,8 @@ class USBAudioStream {
   explicit USBAudioStream(uint32_t buffer_size) : buffer_size_(buffer_size) {}
 
   uint32_t get_buffer_size() const { return this->buffer_size_; }
-  /// The fixed format the hub opens the stream with.
-  virtual audio::AudioStreamInfo get_usb_stream_info() = 0;
+  /// The format from the configuration; the hub opens the setting nearest to it.
+  virtual audio::AudioStreamInfo get_configured_stream_info() = 0;
   /// The format of the setting the hub opened; bits are the subframe size times 8. Called on the main loop while the
   /// stream is stopped. A platform never told streams its configured format.
   virtual void set_usb_format(const audio::AudioStreamInfo &usb_info) {}
@@ -68,12 +69,15 @@ struct USBAudioEvent {
     STARTED,
     RESUMED,
     CLOSED,
+    // A speaker output was probed; the result is in USBAudioComponent::probe_result_.
+    PROBED,
   };
 
   uac_host_device_handle_t handle{nullptr};
   uint8_t addr{0};
   uint8_t iface_num{0};
-  // RESUMED: the request it answers; only the latest request's result is acted on.
+  // RESUMED: the request it answers; only the latest request's result is acted on. Speaker OPENED and PROBED: the
+  // output list they were asked for, see USBAudioComponent::outputs_gen_.
   uint8_t seq{0};
   Type type{Type::CONNECTED};
   Endpoint endpoint{Endpoint::SPEAKER};
@@ -94,6 +98,14 @@ class USBAudioComponent : public Component {
 
   void register_speaker(USBAudioStream *speaker) { this->endpoint_(Endpoint::SPEAKER).platform = speaker; }
   void register_microphone(USBAudioStream *microphone) { this->endpoint_(Endpoint::MICROPHONE).platform = microphone; }
+
+  // A device's playback interfaces past this many are ignored.
+  static constexpr size_t MAX_OUTPUTS = 4;
+  /// The speaker plays on this interface when the device has it and it can play, unless the selector's kind is found.
+  void set_preferred_speaker_interface(uint8_t iface) { this->preferred_iface_ = iface; }
+  /// The selector's kind; main loop only. A change switches the output when another one matches.
+  void set_output_preference(OutputKind kind);
+  OutputKind get_output_preference() const { return this->selector_; }
 
   /// Start streaming as soon as the device is connected; the platform hears back through on_stream_state().
   void resume(Endpoint endpoint);
@@ -116,6 +128,21 @@ class USBAudioComponent : public Component {
   static constexpr size_t OP_QUEUE_LENGTH = 8;
   // Extra driver ring buffer space above the speaker's buffer_size, see Op::Type::OPEN.
   static constexpr uint32_t SPEAKER_RING_SLACK = 4;
+  // The settings of an interface that choose_alt() looks at.
+  static constexpr uint8_t MAX_SETTINGS = 31;
+
+  /// A playback interface of the connected device, as its last probe found it.
+  struct SpeakerOutput {
+    // The chosen setting is 0 when none can play.
+    Output output{};
+    // The chosen setting's subframe size in bits, and its channels.
+    uint8_t bits{0};
+    uint8_t channels{0};
+    bool probed{false};
+    Offers offers{};
+    // Bit n: setting n failed to start for good on this connection.
+    uint32_t dropped{0};
+  };
 
   struct EndpointState {
     // Read by the platform tasks and the worker; cleared first when the device goes away.
@@ -164,17 +191,25 @@ class USBAudioComponent : public Component {
       SUSPEND,
       CLOSE,
       CONTROLS,
+      // Open a speaker output, read its kind and settings, close it.
+      PROBE,
     };
 
     uac_host_device_handle_t handle{nullptr};
     uint8_t addr{0};
     uint8_t iface_num{0};
-    // RESUME: copied to the result, see EndpointState::request_seq.
+    // RESUME: copied to the result, see EndpointState::request_seq. Speaker OPEN and PROBE: outputs_gen_.
     uint8_t seq{0};
     Type type{Type::OPEN};
     Endpoint endpoint{Endpoint::SPEAKER};
     // CLOSE: stop the stream before closing.
     bool stop{false};
+    // START: the speaker's setting; 0 lets the driver choose.
+    uint8_t alt{0};
+    // Speaker OPEN: bytes in one frame of the USB format.
+    uint8_t frame_bytes{0};
+    // PROBE: the output's dropped settings.
+    uint32_t dropped{0};
   };
 
   EndpointState &endpoint_(Endpoint endpoint) { return this->endpoints_[static_cast<size_t>(endpoint)]; }
@@ -194,6 +229,18 @@ class USBAudioComponent : public Component {
   bool queue_op_(const Op &op);
   void queue_controls_();
   void post_event_(const USBAudioEvent &event);
+  /// A playback announcement; a listed interface or another address means a new plug-in.
+  void add_output_(uint8_t addr, uint8_t iface);
+  void clear_outputs_();
+  /// The listed output with this interface, or -1.
+  int output_index_(uint8_t iface) const;
+  /// Probe what is not known yet, then open the output choose_output() picks, closing another one first.
+  void choose_speaker_();
+  void on_probed_(const USBAudioEvent &event);
+  /// The open output's setting failed to start for good: drop it, close the output and probe it again.
+  void drop_setting_();
+  /// The open output, its setting and what else the device offers; at INFO, or in the config dump.
+  void log_speaker_output_(bool config);
 
   // Worker side: the only place that makes blocking driver calls after setup().
   static void worker_task(void *param);
@@ -206,6 +253,10 @@ class USBAudioComponent : public Component {
   void unlock_driver_();
   bool populate_stream_config_(Endpoint endpoint, uac_host_device_handle_t handle,
                                uac_host_stream_config_t &stream_config, bool &rejected);
+  /// Fill probe_result_ for an open speaker interface; false when its info cannot be read.
+  bool probe_output_(uac_host_device_handle_t handle, uint32_t dropped);
+  /// Log each alternate setting of an interface at INFO.
+  void log_settings_(uac_host_device_handle_t handle, uint8_t count);
   /// Send pending volume and mute; returns true when one should be retried later.
   bool apply_pending_speaker_controls_();
   bool apply_control_(ControlState &control, esp_err_t err, const LogString *name);
@@ -238,6 +289,20 @@ class USBAudioComponent : public Component {
   std::atomic<bool> driver_busy_{false};
   std::atomic<uint8_t> driver_users_{0};
   bool uac_installed_{false};
+  // The connected device's playback interfaces, main loop only.
+  std::array<SpeakerOutput, MAX_OUTPUTS> outputs_{};
+  uint8_t output_count_{0};
+  uint8_t device_addr_{0};
+  // Counts new lists, so a probe or open asked for an earlier one is told apart.
+  uint8_t outputs_gen_{0};
+  bool probe_pending_{false};
+  // The list or the selector changed since the choice was last logged.
+  bool say_choice_{false};
+  int16_t preferred_iface_{-1};
+  OutputKind selector_{OutputKind::AUTOMATIC};
+  // Written by the worker during a probe, read on the main loop when its PROBED arrives; one probe runs at a time.
+  SpeakerOutput probe_result_{};
+  std::array<uac_host_dev_alt_param_t, MAX_SETTINGS> probe_alts_{};
 };
 
 }  // namespace esphome::usb_audio

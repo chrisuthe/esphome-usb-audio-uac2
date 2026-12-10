@@ -1,0 +1,650 @@
+// Tests ESPHome's USB audio hub (components/usb_audio/usb_audio.cpp): which output and alternate setting it opens on a
+// device, and what it tells the platform. The hub's source is the real one; the USB driver, the platforms, FreeRTOS and
+// ESPHome's base classes are stand-ins. pump() plays the hub's worker task and the main loop until both are idle.
+// Usage: test_hub
+
+#include <cinttypes>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <initializer_list>
+#include <vector>
+
+#include "esphome/components/usb_audio/usb_audio.h"
+#include "esphome/core/application.h"
+#include "esphome/core/hal.h"
+#include "esphome/core/log.h"
+
+using namespace esphome;
+using namespace esphome::usb_audio;
+
+static const char *g_test = "";
+static uint32_t g_time_ms;
+
+[[noreturn]] static void fail(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  printf("FAIL: %s: ", g_test);
+  vprintf(format, args);
+  printf("\n");
+  va_end(args);
+  exit(1);
+}
+
+uint32_t esphome::millis() { return g_time_ms; }
+uint32_t Application::get_loop_component_start_time() const { return g_time_ms; }
+Application esphome::App;
+extern "C" void vTaskDelay(TickType_t ticks) { g_time_ms += ticks; }
+
+// ---- The USB driver: a device with a table of interfaces ----
+
+struct FakeInterface {
+  uint8_t number;
+  bool capture;
+  uint16_t terminal_type;
+  std::vector<uac_host_dev_alt_param_t> alts;
+};
+
+// The driver's handle type, here one open interface
+struct uac_interface {
+  const FakeInterface *iface{nullptr};
+  bool open{false};
+  uac_host_device_event_cb_t callback{nullptr};
+  void *arg{nullptr};
+};
+
+static struct FakeDriver {
+  std::vector<FakeInterface> interfaces;
+  bool present{true};
+  uac_host_driver_event_cb_t callback{nullptr};
+  void *arg{nullptr};
+  uac_interface handles[8];
+  int open_handles{0};
+  int open_calls{0};
+  int close_calls{0};
+  int start_calls{0};
+  uac_host_stream_config_t last_start{};
+  uint8_t last_start_iface{0};
+  uint32_t last_open_buffer{0};
+  // The result of a start, by the setting it names; ESP_OK when unset
+  std::function<esp_err_t(uint8_t alt)> start_result;
+  // Runs once, inside the next uac_host_get_device_alt_param()
+  std::function<void()> on_alt_param;
+} g_driver;
+
+static const FakeInterface *find_interface(uint8_t number) {
+  for (const auto &iface : g_driver.interfaces) {
+    if (iface.number == number)
+      return &iface;
+  }
+  return nullptr;
+}
+
+static bool valid(uac_host_device_handle_t handle) {
+  return handle >= g_driver.handles && handle < g_driver.handles + 8 && handle->open;
+}
+
+static void announce(uint8_t number) {
+  const FakeInterface *iface = find_interface(number);
+  g_driver.callback(1, number, iface->capture ? UAC_HOST_DRIVER_EVENT_RX_CONNECTED : UAC_HOST_DRIVER_EVENT_TX_CONNECTED,
+                    g_driver.arg);
+}
+
+// Each open interface hears of it, as from the driver
+static void unplug() {
+  g_driver.present = false;
+  for (auto &handle : g_driver.handles) {
+    if (handle.open && handle.callback != nullptr)
+      handle.callback(&handle, UAC_HOST_DRIVER_EVENT_DISCONNECTED, handle.arg);
+  }
+}
+
+extern "C" {
+esp_err_t uac_host_install(const uac_host_driver_config_t *config) {
+  g_driver.callback = config->callback;
+  g_driver.arg = config->callback_arg;
+  return ESP_OK;
+}
+esp_err_t uac_host_uninstall(void) { return ESP_OK; }
+
+esp_err_t uac_host_device_open(const uac_host_device_config_t *config, uac_host_device_handle_t *handle) {
+  g_driver.open_calls++;
+  *handle = nullptr;
+  if (config->buffer_size == 0 || config->buffer_size <= config->buffer_threshold)
+    return ESP_ERR_INVALID_ARG;
+  const FakeInterface *iface = find_interface(config->iface_num);
+  if (!g_driver.present || iface == nullptr)
+    return ESP_ERR_NOT_FOUND;
+  for (auto &h : g_driver.handles) {
+    // As the driver does, an interface that is open already is handed out again
+    if (h.open && h.iface == iface) {
+      *handle = &h;
+      return ESP_OK;
+    }
+  }
+  for (auto &h : g_driver.handles) {
+    if (!h.open) {
+      h = uac_interface{iface, true, config->callback, config->callback_arg};
+      g_driver.open_handles++;
+      g_driver.last_open_buffer = config->buffer_size;
+      *handle = &h;
+      return ESP_OK;
+    }
+  }
+  return ESP_ERR_NO_MEM;
+}
+
+esp_err_t uac_host_device_close(uac_host_device_handle_t handle) {
+  if (!valid(handle))
+    return ESP_ERR_INVALID_ARG;
+  handle->open = false;
+  g_driver.open_handles--;
+  g_driver.close_calls++;
+  return ESP_OK;
+}
+
+esp_err_t uac_host_device_start(uac_host_device_handle_t handle, const uac_host_stream_config_t *config) {
+  if (!valid(handle))
+    return ESP_ERR_INVALID_ARG;
+  g_driver.start_calls++;
+  g_driver.last_start = *config;
+  g_driver.last_start_iface = handle->iface->number;
+  return g_driver.start_result ? g_driver.start_result(config->alt_setting) : ESP_OK;
+}
+
+esp_err_t uac_host_device_stop(uac_host_device_handle_t handle) { return valid(handle) ? ESP_OK : ESP_ERR_INVALID_ARG; }
+esp_err_t uac_host_device_suspend(uac_host_device_handle_t handle) {
+  return valid(handle) ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+esp_err_t uac_host_device_resume(uac_host_device_handle_t handle) {
+  return valid(handle) ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+esp_err_t uac_host_device_read(uac_host_device_handle_t handle, uint8_t *data, uint32_t size, uint32_t *bytes_read,
+                               TickType_t timeout) {
+  *bytes_read = 0;
+  return ESP_ERR_TIMEOUT;
+}
+esp_err_t uac_host_device_write(uac_host_device_handle_t handle, uint8_t *data, uint32_t size, TickType_t timeout) {
+  return ESP_OK;
+}
+esp_err_t uac_host_device_set_volume(uac_host_device_handle_t handle, uint8_t volume) { return ESP_OK; }
+esp_err_t uac_host_device_set_mute(uac_host_device_handle_t handle, bool mute) { return ESP_OK; }
+esp_err_t uac_host_device_get_tx_progress(uac_host_device_handle_t handle, uac_host_tx_progress_t *progress) {
+  *progress = {};
+  return ESP_OK;
+}
+
+esp_err_t uac_host_get_device_info(uac_host_device_handle_t handle, uac_host_dev_info_t *info) {
+  if (!valid(handle))
+    return ESP_ERR_INVALID_ARG;
+  *info = {};
+  info->type = handle->iface->capture ? UAC_STREAM_RX : UAC_STREAM_TX;
+  info->iface_num = handle->iface->number;
+  info->iface_alt_num = handle->iface->alts.size();
+  info->addr = 1;
+  info->terminal_type = handle->iface->terminal_type;
+  return ESP_OK;
+}
+
+esp_err_t uac_host_get_device_alt_param(uac_host_device_handle_t handle, uint8_t alt, uac_host_dev_alt_param_t *param) {
+  if (g_driver.on_alt_param) {
+    const std::function<void()> run = std::move(g_driver.on_alt_param);
+    g_driver.on_alt_param = nullptr;
+    run();
+  }
+  if (!valid(handle) || alt == 0 || alt > handle->iface->alts.size())
+    return ESP_ERR_INVALID_ARG;
+  *param = handle->iface->alts[alt - 1];
+  return ESP_OK;
+}
+}
+
+// ---- The hub, its worker and a platform ----
+
+class TestHub : public USBAudioComponent {
+ public:
+  // What the worker task does with one queued op
+  bool run_one_op() {
+    Op op;
+    if (xQueueReceive(this->op_queue_, &op, 0) != pdTRUE)
+      return false;
+    this->lock_driver_();
+    this->run_op_(op);
+    this->unlock_driver_();
+    return true;
+  }
+  // The interface the hub holds open for an endpoint, 0 for none
+  uint8_t open_interface(Endpoint endpoint) {
+    const uac_host_device_handle_t handle = this->endpoint_(endpoint).handle;
+    return handle != nullptr && valid(handle) ? handle->iface->number : 0;
+  }
+};
+
+// Behaves towards the hub as the speaker and microphone do
+class FakePlatform : public USBAudioStream {
+ public:
+  FakePlatform(TestHub &hub, Endpoint endpoint) : USBAudioStream(6400), hub_(hub), endpoint_(endpoint) {}
+  audio::AudioStreamInfo get_configured_stream_info() override { return this->configured; }
+  void set_usb_format(const audio::AudioStreamInfo &usb_info) override {
+    this->usb = usb_info;
+    this->told++;
+  }
+  void on_stream_state(StreamEvent event) override {
+    this->last = event;
+    if (event == StreamEvent::RUNNING) {
+      this->running = true;
+      return;
+    }
+    if (event == StreamEvent::LOST)
+      this->lost++;
+    if (this->requested) {
+      this->requested = false;
+      this->hub_.suspend(this->endpoint_);
+    }
+    this->running = false;
+  }
+  bool stream_idle() const override { return true; }
+  void resume() {
+    this->requested = true;
+    this->hub_.resume(this->endpoint_);
+  }
+
+  audio::AudioStreamInfo configured{16, 2, 48000};
+  audio::AudioStreamInfo usb{};
+  int told{0};
+  int lost{0};
+  StreamEvent last{StreamEvent::RUNNING};
+  bool running{false};
+  bool requested{false};
+
+ protected:
+  TestHub &hub_;
+  Endpoint endpoint_;
+};
+
+static void pump(TestHub &hub) {
+  for (int i = 0; i < 1000; i++) {
+    bool busy = false;
+    while (hub.run_one_op())
+      busy = true;
+    if (hub.loop_enabled) {
+      hub.loop();
+      busy = true;
+    }
+    g_time_ms += 10;
+    if (!busy)
+      return;
+  }
+  fail("the hub never settled");
+}
+
+static uac_host_dev_alt_param_t alt(uint8_t channels, uint8_t subframe, uint8_t resolution,
+                                    std::initializer_list<uint32_t> rates = {44100, 48000, 96000}) {
+  uac_host_dev_alt_param_t a{};
+  a.format = 1;
+  a.channels = channels;
+  a.subframe_size = subframe;
+  a.bit_resolution = resolution;
+  a.sample_freq_type = rates.size();
+  int i = 0;
+  for (const uint32_t rate : rates)
+    a.sample_freq[i++] = rate;
+  return a;
+}
+
+static constexpr uint16_t SPEAKER_TERMINAL = 0x0301;
+static constexpr uint16_t HEADPHONES_TERMINAL = 0x0302;
+
+// CA7-like: speakers and headphones, each with settings 1: 2ch S2 R16, 2: 2ch S3 R24, 3: 2ch S2 R16
+static std::vector<FakeInterface> device_a() {
+  const std::vector<uac_host_dev_alt_param_t> alts = {alt(2, 2, 16), alt(2, 3, 24), alt(2, 2, 16)};
+  return {{3, false, SPEAKER_TERMINAL, alts}, {4, false, HEADPHONES_TERMINAL, alts}};
+}
+
+struct Fixture {
+  TestHub hub;
+  FakePlatform speaker{hub, Endpoint::SPEAKER};
+  FakePlatform microphone{hub, Endpoint::MICROPHONE};
+
+  Fixture(const char *name, std::vector<FakeInterface> interfaces) {
+    g_test = name;
+    g_driver = {};
+    g_driver.interfaces = std::move(interfaces);
+    host_log_warnings.clear();
+    this->hub.register_speaker(&this->speaker);
+    this->hub.register_microphone(&this->microphone);
+  }
+  void setup() { this->hub.setup(); }
+  void announce_all() {
+    for (const auto &iface : g_driver.interfaces)
+      announce(iface.number);
+  }
+  // Whatever the case left open is closed once the device goes away
+  void done() {
+    unplug();
+    pump(this->hub);
+    if (g_driver.open_handles != 0)
+      fail("%d handles stay open after the device went away", g_driver.open_handles);
+    printf("ok: %s\n", g_test);
+  }
+};
+
+static int warnings() {
+  int count = 0;
+  for (const char c : host_log_warnings)
+    count += c == '\n';
+  return count;
+}
+
+static void expect_open(Fixture &f, uint8_t iface, int handles) {
+  if (f.hub.open_interface(Endpoint::SPEAKER) != iface)
+    fail("interface %u is open, %u was expected", f.hub.open_interface(Endpoint::SPEAKER), iface);
+  if (g_driver.open_handles != handles)
+    fail("%d handles are open, %d was expected", g_driver.open_handles, handles);
+}
+
+static void expect_told(Fixture &f, uint8_t bits, uint8_t channels, uint32_t rate) {
+  const audio::AudioStreamInfo &usb = f.speaker.usb;
+  if (f.speaker.told == 0)
+    fail("the platform was never told the USB format");
+  if (usb != audio::AudioStreamInfo(bits, channels, rate))
+    fail("the platform was told %u/%u/%" PRIu32 ", %u/%u/%" PRIu32 " was expected", usb.get_bits_per_sample(),
+         usb.get_channels(), usb.get_sample_rate(), bits, channels, rate);
+}
+
+static void expect_start(uint8_t alt, uint32_t rate) {
+  if (g_driver.start_calls == 0)
+    fail("no start was called");
+  if (g_driver.last_start.alt_setting != alt || g_driver.last_start.sample_freq != rate)
+    fail("start was called with alt_setting %u and %" PRIu32 " Hz, %u and %" PRIu32 " were expected",
+         g_driver.last_start.alt_setting, g_driver.last_start.sample_freq, alt, rate);
+}
+
+static void expect_warning(const char *what) {
+  if (warnings() == 0)
+    fail("no WARNING was logged for %s", what);
+}
+
+static void test_default_output() {
+  Fixture f("default output", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 4, 1);
+  expect_told(f, 16, 2, 48000);
+  f.hub.dump_config();
+  f.done();
+}
+
+static void test_late_second_output() {
+  Fixture f("late second output", device_a());
+  f.setup();
+  announce(3);
+  pump(f.hub);
+  announce(4);
+  pump(f.hub);
+  expect_open(f, 4, 1);
+  f.done();
+}
+
+static void test_config_line() {
+  Fixture f("config line", device_a());
+  f.hub.set_preferred_speaker_interface(3);
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 3, 1);
+  if (warnings() != 0)
+    fail("%d WARNINGs logged for a speaker_interface the device has", warnings());
+  f.done();
+}
+
+static void test_config_line_absent() {
+  Fixture f("config line absent", device_a());
+  f.hub.set_preferred_speaker_interface(9);
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 4, 1);
+  expect_warning("a speaker_interface the device lacks");
+  f.done();
+}
+
+static void test_selector() {
+  Fixture f("selector", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  f.hub.set_output_preference(OutputKind::SPEAKERS);
+  pump(f.hub);
+  expect_open(f, 3, 1);
+  if (f.speaker.lost != 1)
+    fail("the platform saw LOST %d times, once was expected", f.speaker.lost);
+  if (f.hub.get_output_preference() != OutputKind::SPEAKERS)
+    fail("the selector reads back as %u", static_cast<unsigned>(f.hub.get_output_preference()));
+  f.done();
+}
+
+static void test_selector_outranks() {
+  Fixture f("selector outranks", device_a());
+  f.hub.set_preferred_speaker_interface(3);
+  f.setup();
+  f.hub.set_output_preference(OutputKind::HEADPHONES);
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 4, 1);
+  f.done();
+}
+
+static void test_selector_without_effect() {
+  {
+    Fixture f("selector without effect", device_a());
+    f.setup();
+    f.announce_all();
+    pump(f.hub);
+    expect_open(f, 4, 1);
+    const int closes = g_driver.close_calls;
+    host_log_warnings.clear();
+    f.hub.set_output_preference(OutputKind::LINE_OUT);
+    pump(f.hub);
+    expect_open(f, 4, 1);
+    if (g_driver.close_calls != closes)
+      fail("%d close calls for a selector kind the device lacks", g_driver.close_calls - closes);
+    expect_warning("a selector kind the device lacks");
+    f.done();
+  }
+  {
+    Fixture f("selector without effect", device_a());
+    f.setup();
+    f.hub.set_output_preference(OutputKind::SPEAKERS);
+    pump(f.hub);
+    if (g_driver.open_calls != 0 || warnings() != 0 || f.speaker.lost != 0)
+      fail("with no device connected the selector made %d open calls, %d WARNINGs and %d LOST", g_driver.open_calls,
+           warnings(), f.speaker.lost);
+    f.done();
+  }
+}
+
+static void test_named_setting() {
+  Fixture f("named setting", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  f.speaker.resume();
+  pump(f.hub);
+  expect_start(1, 48000);
+  if (g_driver.last_start_iface != 4)
+    fail("interface %u was started, 4 was expected", g_driver.last_start_iface);
+  if (!f.speaker.running)
+    fail("the platform was not told the stream runs");
+  f.done();
+}
+
+static void test_24_bit_wish() {
+  Fixture f("24-bit wish", device_a());
+  f.speaker.configured = audio::AudioStreamInfo(24, 2, 48000);
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  f.speaker.resume();
+  pump(f.hub);
+  expect_start(2, 48000);
+  expect_told(f, 24, 2, 48000);
+  f.done();
+}
+
+static void test_padded() {
+  Fixture f("padded", {{3, false, SPEAKER_TERMINAL, {alt(2, 4, 24)}}});
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 3, 1);
+  expect_told(f, 32, 2, 48000);
+  // The speaker fills the ring buffer to the whole configured frames that fit its buffer, in the USB format's bytes
+  const uint32_t ring = 6400 / 4 * 8;
+  if (g_driver.last_open_buffer < ring || g_driver.last_open_buffer > ring + 8)
+    fail("the ring buffer was opened with %" PRIu32 " bytes, the speaker fills %" PRIu32, g_driver.last_open_buffer,
+         ring);
+  f.done();
+}
+
+static void test_setting_dropped() {
+  Fixture f("setting dropped", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  g_driver.start_result = [](uint8_t alt) { return alt == 1 ? ESP_ERR_NOT_SUPPORTED : ESP_OK; };
+  f.speaker.resume();
+  pump(f.hub);
+  expect_start(1, 48000);
+  expect_warning("a dropped setting");
+  f.speaker.resume();
+  pump(f.hub);
+  expect_start(3, 48000);
+  if (g_driver.last_start_iface != 4)
+    fail("interface %u was started, 4 was expected", g_driver.last_start_iface);
+  if (!f.speaker.running)
+    fail("the platform was not told the stream runs");
+  f.done();
+}
+
+static void test_nothing_starts() {
+  Fixture f("nothing starts", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  g_driver.start_result = [](uint8_t alt) { return ESP_ERR_NOT_SUPPORTED; };
+  for (int i = 0; i < 10; i++) {
+    f.speaker.resume();
+    pump(f.hub);
+  }
+  if (f.speaker.last != StreamEvent::FAILED)
+    fail("the platform last heard %u, FAILED was expected", static_cast<unsigned>(f.speaker.last));
+  if (g_driver.open_calls >= 40)
+    fail("%d open calls", g_driver.open_calls);
+  if (g_driver.open_handles > 1)
+    fail("%d handles are open", g_driver.open_handles);
+  f.done();
+}
+
+static void test_unplug_during_probe() {
+  for (const bool inside : {false, true}) {
+    Fixture f("unplug during probe", device_a());
+    f.setup();
+    f.announce_all();
+    f.hub.loop();
+    if (inside) {
+      // The device goes away while the worker holds the interface it probes
+      g_driver.on_alt_param = unplug;
+      f.hub.run_one_op();
+    } else {
+      f.hub.run_one_op();
+      unplug();
+    }
+    pump(f.hub);
+    if (g_driver.open_handles != 0)
+      fail("%d handles are open after the device went away %s a probe", g_driver.open_handles,
+           inside ? "inside" : "after");
+    g_driver.present = true;
+    f.announce_all();
+    pump(f.hub);
+    expect_open(f, 4, 1);
+    f.done();
+  }
+}
+
+static void test_rate_missing() {
+  Fixture f("rate missing", {{3, false, SPEAKER_TERMINAL, {alt(2, 2, 16, {44100})}}});
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  f.speaker.resume();
+  pump(f.hub);
+  if (f.speaker.last != StreamEvent::FAILED)
+    fail("the platform last heard %u, FAILED was expected", static_cast<unsigned>(f.speaker.last));
+  if (g_driver.start_calls != 0)
+    fail("%d start calls", g_driver.start_calls);
+  if (host_log_warnings.find("44100") == std::string::npos)
+    fail("no WARNING names 44100; the warnings were:\n%s", host_log_warnings.c_str());
+  f.done();
+}
+
+static void test_narrowing_is_said() {
+  Fixture f("narrowing is said", {{3, false, SPEAKER_TERMINAL, {alt(2, 2, 16)}}});
+  f.speaker.configured = audio::AudioStreamInfo(24, 2, 48000);
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_told(f, 16, 2, 48000);
+  expect_warning("24-bit audio sent as 16-bit");
+  f.done();
+}
+
+static void test_mixing_down_is_said() {
+  Fixture f("mixing down is said", {{3, false, SPEAKER_TERMINAL, {alt(1, 2, 16)}}});
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_told(f, 16, 1, 48000);
+  expect_warning("stereo audio mixed down to mono");
+  f.done();
+}
+
+static void test_microphone_as_before() {
+  Fixture f("microphone as before", {{1, true, 0x0201, {alt(2, 2, 16, {48000})}}});
+  f.microphone.configured = audio::AudioStreamInfo(16, 2, 48000);
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  f.microphone.resume();
+  pump(f.hub);
+  const uac_host_stream_config_t &start = g_driver.last_start;
+  if (g_driver.start_calls != 1 || start.alt_setting != 0 || start.channels != 2 || start.bit_resolution != 16 ||
+      start.sample_freq != 48000)
+    fail("%d starts, the last with alt_setting %u, %u channels, %u bits, %" PRIu32 " Hz", g_driver.start_calls,
+         start.alt_setting, start.channels, start.bit_resolution, start.sample_freq);
+  f.done();
+}
+
+int main() {
+  test_default_output();
+  test_late_second_output();
+  test_config_line();
+  test_config_line_absent();
+  test_selector();
+  test_selector_outranks();
+  test_selector_without_effect();
+  test_named_setting();
+  test_24_bit_wish();
+  test_padded();
+  test_setting_dropped();
+  test_nothing_starts();
+  test_unplug_during_probe();
+  test_rate_missing();
+  test_narrowing_is_said();
+  test_mixing_down_is_said();
+  test_microphone_as_before();
+  printf("PASS\n");
+  return 0;
+}

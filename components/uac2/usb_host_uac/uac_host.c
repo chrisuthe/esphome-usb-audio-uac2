@@ -1331,8 +1331,6 @@ static esp_err_t uac_host_interface_check(uint8_t addr, const usb_config_desc_t 
     const usb_intf_desc_t *iface_desc = NULL;
     int iface_offset = 0;
     bool is_uac_interface = false;
-    // The one playback interface to announce, or -1 for all of them
-    const int tx_iface_num = CONFIG_UAC_TX_INTERFACE;
 
     // Get first Interface descriptor
     iface_desc = GET_NEXT_INTERFACE_DESC(config_desc, total_length, iface_offset);
@@ -1349,9 +1347,8 @@ static esp_err_t uac_host_interface_check(uint8_t addr, const usb_config_desc_t 
             } else if (ep_desc->bEndpointAddress & UAC_EP_DIR_IN) {
                 // notify user about the connected Interfaces
                 uac_host_user_device_callback(addr, iface_desc->bInterfaceNumber, UAC_HOST_DRIVER_EVENT_RX_CONNECTED);
-            } else if (tx_iface_num < 0 || tx_iface_num == iface_desc->bInterfaceNumber) {
+            } else {
                 // notify user about the connected Interfaces
-                // A device with several playback interfaces, such as speakers and headphones, can be held to one of them
                 uac_host_user_device_callback(addr, iface_desc->bInterfaceNumber, UAC_HOST_DRIVER_EVENT_TX_CONNECTED);
             }
             // Skip all alternate settings belonging to the current interface

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
@@ -31,9 +33,41 @@ static constexpr uint32_t CONTROL_RETRY_MS = 100;
 // A failed close is retried up to this many times, this far apart, before the handle is given up.
 static constexpr uint8_t MAX_CLOSE_ATTEMPTS = 5;
 static constexpr uint32_t CLOSE_RETRY_MS = 500;
+// A probe never streams, so its ring buffer stays small.
+static constexpr uint32_t PROBE_RING_BYTES = 64;
 
 static const LogString *endpoint_name(Endpoint endpoint) {
   return endpoint == Endpoint::SPEAKER ? LOG_STR("Speaker") : LOG_STR("Microphone");
+}
+
+static const LogString *kind_name(OutputKind kind) {
+  switch (kind) {
+    case OutputKind::HEADPHONES:
+      return LOG_STR("headphones");
+    case OutputKind::SPEAKERS:
+      return LOG_STR("speakers");
+    case OutputKind::LINE_OUT:
+      return LOG_STR("line out");
+    case OutputKind::DIGITAL_OUT:
+      return LOG_STR("digital out");
+    default:
+      return LOG_STR("unknown");
+  }
+}
+
+// Appends to a log line; what does not fit is cut off.
+static void __attribute__((format(printf, 4, 5))) append(char *line, size_t size, size_t &pos, const char *format,
+                                                         ...) {
+  if (pos >= size) {
+    return;
+  }
+  va_list args;
+  va_start(args, format);
+  const int written = vsnprintf(line + pos, size - pos, format, args);
+  va_end(args);
+  if (written > 0) {
+    pos = std::min(size, pos + written);
+  }
 }
 
 static uint8_t discrete_rate_count(const uac_host_dev_alt_param_t &alt) {
@@ -118,13 +152,18 @@ void USBAudioComponent::dump_config() {
                 "  Microphone registered: %s",
                 YESNO(speaker.handle.load() != nullptr || microphone.handle.load() != nullptr),
                 YESNO(speaker.platform != nullptr), YESNO(microphone.platform != nullptr));
+  if (speaker.handle.load() != nullptr) {
+    this->log_speaker_output_(true);
+  }
 }
 
 bool USBAudioComponent::teardown() {
   if (this->event_queue_ == nullptr) {
     return true;
   }
-  // Stop the platforms first, then let the worker close each device once its platform is idle.
+  // Stop the platforms first, then let the worker close each device once its platform is idle. Without outputs nothing
+  // is opened again.
+  this->clear_outputs_();
   this->begin_close_(Endpoint::SPEAKER);
   this->begin_close_(Endpoint::MICROPHONE);
   // The loop time does not advance while components tear down.
@@ -158,6 +197,12 @@ void USBAudioComponent::resume(Endpoint endpoint) {
   ep.request_seq++;
   const uac_host_device_handle_t handle = ep.handle;
   if (handle == nullptr) {
+    if (endpoint == Endpoint::SPEAKER && this->output_count_ > 0) {
+      // Opens the chosen output, a failed open again, or fails the start when no output can play.
+      ep.open_failed = false;
+      this->choose_speaker_();
+      return;
+    }
     if (ep.open_failed && !ep.open_pending) {
       // The device is still plugged in but its last open failed; try again for this start.
       ep.open_failed = false;
@@ -274,6 +319,10 @@ bool USBAudioComponent::get_speaker_progress(uac_host_tx_progress_t &progress) {
 void USBAudioComponent::process_event_(const USBAudioEvent &event, uint32_t now) {
   switch (event.type) {
     case USBAudioEvent::Type::CONNECTED: {
+      if (event.endpoint == Endpoint::SPEAKER) {
+        this->add_output_(event.addr, event.iface_num);
+        break;
+      }
       auto &ep = this->endpoint_(event.endpoint);
       if (ep.closing != nullptr) {
         // A device that came back waits until its old handle is closed; the queue keeps draining meanwhile, so the
@@ -301,6 +350,221 @@ void USBAudioComponent::process_event_(const USBAudioEvent &event, uint32_t now)
     case USBAudioEvent::Type::CLOSED:
       this->on_closed_(event, now);
       break;
+    case USBAudioEvent::Type::PROBED:
+      this->on_probed_(event);
+      break;
+  }
+}
+
+void USBAudioComponent::set_output_preference(OutputKind kind) {
+  this->selector_ = kind;
+  this->say_choice_ = true;
+  this->choose_speaker_();
+}
+
+void USBAudioComponent::add_output_(uint8_t addr, uint8_t iface) {
+  if (this->endpoint_(Endpoint::SPEAKER).platform == nullptr) {
+    ESP_LOGD(TAG, "Speaker interface connected but not configured");
+    return;
+  }
+  if (this->output_index_(iface) >= 0 || addr != this->device_addr_) {
+    // A new plug-in; whatever is still open belongs to the device before it.
+    this->begin_close_(Endpoint::SPEAKER);
+    this->clear_outputs_();
+    this->device_addr_ = addr;
+  }
+  if (this->output_count_ == MAX_OUTPUTS) {
+    ESP_LOGW(TAG, "Speaker interface %u ignored; the first %u of a device are used", iface,
+             static_cast<unsigned>(MAX_OUTPUTS));
+    return;
+  }
+  SpeakerOutput &out = this->outputs_[this->output_count_++];
+  out = SpeakerOutput{};
+  out.output.iface = iface;
+  this->say_choice_ = true;
+  this->choose_speaker_();
+}
+
+void USBAudioComponent::clear_outputs_() {
+  this->output_count_ = 0;
+  this->outputs_gen_++;
+  // A failed open was for an output of that list.
+  this->endpoint_(Endpoint::SPEAKER).open_failed = false;
+}
+
+int USBAudioComponent::output_index_(uint8_t iface) const {
+  for (uint8_t i = 0; i < this->output_count_; i++) {
+    if (this->outputs_[i].output.iface == iface) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+void USBAudioComponent::choose_speaker_() {
+  auto &ep = this->endpoint_(Endpoint::SPEAKER);
+  // An interface is probed and opened only while no other open or close of the speaker is under way, so a probe never
+  // meets the open interface; each finishing chooses again.
+  if (this->output_count_ == 0 || this->probe_pending_ || ep.open_pending || ep.closing != nullptr) {
+    return;
+  }
+  for (uint8_t i = 0; i < this->output_count_; i++) {
+    const SpeakerOutput &out = this->outputs_[i];
+    if (out.probed) {
+      continue;
+    }
+    Op op;
+    op.type = Op::Type::PROBE;
+    op.endpoint = Endpoint::SPEAKER;
+    op.addr = this->device_addr_;
+    op.iface_num = out.output.iface;
+    op.seq = this->outputs_gen_;
+    op.dropped = out.dropped;
+    // When the queue is full, the next resume() or change tries again.
+    this->probe_pending_ = this->queue_op_(op);
+    return;
+  }
+
+  std::array<Output, MAX_OUTPUTS> outputs{};
+  for (uint8_t i = 0; i < this->output_count_; i++) {
+    outputs[i] = this->outputs_[i].output;
+  }
+  const int chosen = choose_output(outputs.data(), this->output_count_, this->selector_, this->preferred_iface_);
+  const bool open = ep.handle.load() != nullptr;
+  if (open && (chosen < 0 || outputs[chosen].iface != ep.iface)) {
+    // The platform hears LOST and stops; the other output is opened once this one is closed. A selector change comes
+    // from outside loop(), which finishes the close.
+    ESP_LOGI(TAG, "Speaker: leaving interface %u", ep.iface);
+    this->begin_close_(Endpoint::SPEAKER);
+    this->enable_loop();
+    return;
+  }
+  if (chosen < 0) {
+    // Each output's settings were logged by its probe.
+    if (ep.active) {
+      this->stream_failed_(Endpoint::SPEAKER);
+    }
+    return;
+  }
+
+  const Output &use = outputs[chosen];
+  if (this->say_choice_) {
+    this->say_choice_ = false;
+    const bool kind_met = this->selector_ != OutputKind::AUTOMATIC && use.kind == this->selector_;
+    if (this->selector_ != OutputKind::AUTOMATIC && !kind_met) {
+      ESP_LOGW(TAG, "No usable %s on this device; using interface %u (%s)", LOG_STR_ARG(kind_name(this->selector_)),
+               use.iface, LOG_STR_ARG(kind_name(use.kind)));
+    }
+    if (!kind_met && this->preferred_iface_ >= 0 && use.iface != this->preferred_iface_) {
+      ESP_LOGW(TAG, "speaker_interface %d is not a usable output of this device; using interface %u (%s)",
+               this->preferred_iface_, use.iface, LOG_STR_ARG(kind_name(use.kind)));
+    }
+  }
+  if (open || ep.open_failed) {
+    // A failed open is tried again by the next resume().
+    return;
+  }
+
+  const SpeakerOutput &out = this->outputs_[chosen];
+  const audio::AudioStreamInfo usb(out.bits, out.channels, ep.platform->get_configured_stream_info().get_sample_rate());
+  // Nothing is open or closing, and a handle is closed only once the platform is idle, so no write is under way.
+  ep.platform->set_usb_format(usb);
+  Op op;
+  op.type = Op::Type::OPEN;
+  op.endpoint = Endpoint::SPEAKER;
+  op.addr = this->device_addr_;
+  op.iface_num = use.iface;
+  op.seq = this->outputs_gen_;
+  op.frame_bytes = usb.frames_to_bytes(1);
+  // When the queue is full, the next resume() or change tries again.
+  ep.open_pending = this->queue_op_(op);
+}
+
+void USBAudioComponent::on_probed_(const USBAudioEvent &event) {
+  this->probe_pending_ = false;
+  const int index = this->output_index_(event.iface_num);
+  if (event.seq == this->outputs_gen_ && index >= 0) {
+    SpeakerOutput &out = this->outputs_[index];
+    // An output that cannot be opened cannot play.
+    out.output.alt = event.ok ? this->probe_result_.output.alt : 0;
+    if (event.ok) {
+      out.output.kind = this->probe_result_.output.kind;
+      out.bits = this->probe_result_.bits;
+      out.channels = this->probe_result_.channels;
+      out.offers = this->probe_result_.offers;
+    }
+    out.probed = true;
+  }
+  this->choose_speaker_();
+}
+
+void USBAudioComponent::drop_setting_() {
+  auto &ep = this->endpoint_(Endpoint::SPEAKER);
+  const int index = this->output_index_(ep.iface);
+  if (index >= 0) {
+    SpeakerOutput &out = this->outputs_[index];
+    ESP_LOGW(TAG, "Speaker interface %u setting %u did not start; dropping it", ep.iface, out.output.alt);
+    // choose_alt() chooses settings 1 to 31 only.
+    out.dropped |= 1u << out.output.alt;
+    out.probed = false;
+    this->say_choice_ = true;
+  }
+  this->begin_close_(Endpoint::SPEAKER);
+}
+
+void USBAudioComponent::log_speaker_output_(bool config) {
+  const auto &ep = this->endpoint_(Endpoint::SPEAKER);
+  const int index = this->output_index_(ep.iface);
+  if (index < 0) {
+    return;
+  }
+  const SpeakerOutput &out = this->outputs_[index];
+  const auto say = [config](const char *line) {
+    if (config) {
+      ESP_LOGCONFIG(TAG, "  %s", line);
+    } else {
+      ESP_LOGI(TAG, "%s", line);
+    }
+  };
+  char line[256];
+  size_t pos = 0;
+  append(line, sizeof(line), pos, "Speaker: interface %u (%s), setting %u: %" PRIu32 " Hz, %u-bit, %u channel%s",
+         out.output.iface, LOG_STR_ARG(kind_name(out.output.kind)), out.output.alt,
+         ep.platform->get_configured_stream_info().get_sample_rate(), out.bits, out.channels,
+         out.channels == 1 ? "" : "s");
+  say(line);
+
+  const Offers &offers = out.offers;
+  if (offers.bits_count > 0 || offers.rate_count > 0) {
+    pos = 0;
+    append(line, sizeof(line), pos, "This output also offers ");
+    for (uint8_t i = 0; i < offers.bits_count; i++) {
+      append(line, sizeof(line), pos, "%s%u-bit", i > 0 ? ", " : "", offers.bits[i]);
+    }
+    if (offers.bits_count > 0 && offers.rate_count > 0) {
+      append(line, sizeof(line), pos, " and ");
+    }
+    for (uint8_t i = 0; i < offers.rate_count; i++) {
+      append(line, sizeof(line), pos, "%s%" PRIu32, i > 0 ? ", " : "", offers.rates[i]);
+    }
+    append(line, sizeof(line), pos, "%s; set bits_per_sample or sample_rate on the usb_audio speaker to use them",
+           offers.rate_count > 0 ? " Hz" : "");
+    say(line);
+  }
+
+  if (this->output_count_ > 1) {
+    pos = 0;
+    append(line, sizeof(line), pos, "Other outputs:");
+    const char *separator = " ";
+    for (uint8_t i = 0; i < this->output_count_; i++) {
+      const Output &other = this->outputs_[i].output;
+      if (static_cast<int>(i) != index) {
+        append(line, sizeof(line), pos, "%sinterface %u (%s)", separator, other.iface,
+               LOG_STR_ARG(kind_name(other.kind)));
+        separator = ", ";
+      }
+    }
+    say(line);
   }
 }
 
@@ -385,6 +649,30 @@ void USBAudioComponent::on_opened_(const USBAudioEvent &event) {
   }
   // The device that was being opened is still here, so a connect deferred meanwhile was a duplicate.
   ep.connect_deferred = false;
+  if (event.endpoint == Endpoint::SPEAKER) {
+    const int index = this->output_index_(ep.iface);
+    if (event.seq != this->outputs_gen_ || index < 0) {
+      // A new plug-in replaced the list it was opened for.
+      this->begin_close_(Endpoint::SPEAKER);
+      return;
+    }
+    this->log_speaker_output_(false);
+    const audio::AudioStreamInfo configured = ep.platform->get_configured_stream_info();
+    const SpeakerOutput &out = this->outputs_[index];
+    if (out.bits < configured.get_bits_per_sample()) {
+      ESP_LOGW(TAG, "%u-bit audio is sent as %u-bit", configured.get_bits_per_sample(), out.bits);
+    } else if (out.bits > configured.get_bits_per_sample()) {
+      ESP_LOGI(TAG, "%u-bit audio is sent as %u-bit", configured.get_bits_per_sample(), out.bits);
+    }
+    if (out.channels < configured.get_channels()) {
+      ESP_LOGW(TAG, "Stereo audio is mixed down to mono");
+    }
+    // The selector or the list may have changed while it opened.
+    this->choose_speaker_();
+    if (ep.handle.load() == nullptr) {
+      return;
+    }
+  }
   if (ep.active) {
     this->start_stream_(event.endpoint);
   }
@@ -396,6 +684,15 @@ void USBAudioComponent::start_stream_(Endpoint endpoint) {
   op.type = Op::Type::START;
   op.endpoint = endpoint;
   op.handle = ep.handle;
+  if (endpoint == Endpoint::SPEAKER) {
+    // An open speaker handle's output stays listed: the handle is given up before the list is replaced.
+    const int index = this->output_index_(ep.iface);
+    if (index < 0) {
+      this->stream_failed_(endpoint);
+      return;
+    }
+    op.alt = this->outputs_[index].output.alt;
+  }
   if (!this->queue_op_(op)) {
     this->stream_failed_(endpoint);
     return;
@@ -411,9 +708,13 @@ void USBAudioComponent::on_started_(const USBAudioEvent &event) {
     return;
   }
   if (!event.ok) {
-    ep.start_rejected = event.rejected;
+    // The speaker tries its other settings and outputs instead.
+    ep.start_rejected = event.rejected && event.endpoint != Endpoint::SPEAKER;
     if (ep.active) {
       this->stream_failed_(event.endpoint);
+    }
+    if (event.rejected && event.endpoint == Endpoint::SPEAKER) {
+      this->drop_setting_();
     }
     return;
   }
@@ -500,6 +801,9 @@ void USBAudioComponent::handle_disconnect_(uac_host_device_handle_t handle) {
     if (handle != nullptr && ep.handle.load() == handle) {
       const auto endpoint = static_cast<Endpoint>(i);
       ESP_LOGI(TAG, "%s interface %u disconnected", LOG_STR_ARG(endpoint_name(endpoint)), ep.iface);
+      if (endpoint == Endpoint::SPEAKER) {
+        this->clear_outputs_();
+      }
       this->begin_close_(endpoint);
       return;
     }
@@ -581,6 +885,10 @@ void USBAudioComponent::on_closed_(const USBAudioEvent &event, uint32_t now) {
     ep.connect_deferred = false;
     this->open_stream_(event.endpoint, ep.deferred_addr, ep.deferred_iface);
   }
+  if (event.endpoint == Endpoint::SPEAKER) {
+    // A switch, a dropped setting or a new plug-in waited for this close.
+    this->choose_speaker_();
+  }
 }
 
 bool USBAudioComponent::queue_op_(const Op &op) {
@@ -629,12 +937,15 @@ void USBAudioComponent::run_op_(const Op &op) {
 
   switch (op.type) {
     case Op::Type::OPEN: {
-      uint32_t buffer_size = this->endpoint_(op.endpoint).platform->get_buffer_size();
+      USBAudioStream *platform = this->endpoint_(op.endpoint).platform;
+      uint32_t buffer_size = platform->get_buffer_size();
       uint32_t threshold = std::max<uint32_t>(buffer_size / 4, 1U);
       if (op.endpoint == Endpoint::SPEAKER) {
-        // The driver raises TX_DONE after taking a transfer only while the ring buffer holds at most the threshold,
-        // and it needs the threshold below the size. The speaker never fills past its buffer_size, so it hears about
-        // every transfer even when a waiting write lands right after one.
+        // The speaker fills the ring buffer to the whole configured frames that fit its buffer_size, counted in the USB
+        // format's bytes. The driver raises TX_DONE after taking a transfer only while the ring buffer holds at most
+        // the threshold, and it needs the threshold below the size. The speaker never fills past that, so it hears
+        // about every transfer even when a waiting write lands right after one.
+        buffer_size = platform->get_configured_stream_info().bytes_to_frames(buffer_size) * op.frame_bytes;
         threshold = buffer_size;
         buffer_size += SPEAKER_RING_SLACK;
       }
@@ -656,18 +967,31 @@ void USBAudioComponent::run_op_(const Op &op) {
       result.handle = handle;
       result.addr = op.addr;
       result.iface_num = op.iface_num;
+      result.seq = op.seq;
       this->post_event_(result);
       return;
     }
     case Op::Type::START: {
       result.type = USBAudioEvent::Type::STARTED;
       uac_host_stream_config_t stm_cfg{};
-      if (this->populate_stream_config_(op.endpoint, op.handle, stm_cfg, result.rejected)) {
+      bool ready = true;
+      if (op.alt != 0) {
+        // The driver takes the named setting's channels and sample size.
+        stm_cfg.alt_setting = op.alt;
+        stm_cfg.sample_freq = this->endpoint_(op.endpoint).platform->get_configured_stream_info().get_sample_rate();
+        // Started suspended: on_started_() sends volume and mute, then resumes it.
+        stm_cfg.flags = FLAG_STREAM_SUSPEND_AFTER_START;
+      } else {
+        ready = this->populate_stream_config_(op.endpoint, op.handle, stm_cfg, result.rejected);
+      }
+      if (ready) {
         esp_err_t err = uac_host_device_start(op.handle, &stm_cfg);
         // Already started or active is ESP_OK; ESP_ERR_INVALID_STATE means the interface is not ready.
         result.ok = err == ESP_OK;
-        // The host cannot allocate the endpoint's pipe, for example when its max packet size exceeds the USB FIFO.
-        result.rejected = err == ESP_ERR_NOT_SUPPORTED;
+        // The host cannot allocate the endpoint's pipe, for example when its max packet size exceeds the USB FIFO, or
+        // the driver refuses the named setting.
+        result.rejected = err == ESP_ERR_NOT_SUPPORTED ||
+                          (op.alt != 0 && (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG));
         if (!result.ok) {
           ESP_LOGW(TAG, "Failed to start %s stream: %s", LOG_STR_ARG(name), esp_err_to_name(err));
         }
@@ -732,13 +1056,40 @@ void USBAudioComponent::run_op_(const Op &op) {
       }
       return;
     }
+    case Op::Type::PROBE: {
+      result.type = USBAudioEvent::Type::PROBED;
+      result.iface_num = op.iface_num;
+      result.seq = op.seq;
+      uac_host_device_config_t dev_cfg = {
+          .addr = op.addr,
+          .iface_num = op.iface_num,
+          .buffer_size = PROBE_RING_BYTES,
+          .buffer_threshold = 0,
+          .callback = &USBAudioComponent::device_event_stub,
+          .callback_arg = this,
+      };
+      uac_host_device_handle_t handle{nullptr};
+      esp_err_t err = uac_host_device_open(&dev_cfg, &handle);
+      if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to open Speaker interface %u: %s", op.iface_num, esp_err_to_name(err));
+        this->post_event_(result);
+        return;
+      }
+      result.ok = this->probe_output_(handle, op.dropped);
+      err = uac_host_device_close(handle);
+      if (err != ESP_OK) {
+        ESP_LOGW(TAG, "uac_host_device_close failed: %s", esp_err_to_name(err));
+      }
+      this->post_event_(result);
+      return;
+    }
   }
 }
 
 bool USBAudioComponent::populate_stream_config_(Endpoint endpoint, uac_host_device_handle_t handle,
                                                 uac_host_stream_config_t &stream_config, bool &rejected) {
   const LogString *name = endpoint_name(endpoint);
-  const audio::AudioStreamInfo info = this->endpoint_(endpoint).platform->get_usb_stream_info();
+  const audio::AudioStreamInfo info = this->endpoint_(endpoint).platform->get_configured_stream_info();
   const uint8_t channels = info.get_channels();
   const uint8_t bits = info.get_bits_per_sample();
   const uint32_t sample_rate = info.get_sample_rate();
@@ -785,7 +1136,64 @@ bool USBAudioComponent::populate_stream_config_(Endpoint endpoint, uac_host_devi
   }
   ESP_LOGW(TAG, "%s interface %u does not support requested format (channels=%u bits=%u sample_rate=%" PRIu32 " Hz)",
            LOG_STR_ARG(name), dev_info.iface_num, channels, bits, sample_rate);
-  for (uint8_t alt = 1; alt <= dev_info.iface_alt_num; alt++) {
+  this->log_settings_(handle, dev_info.iface_alt_num);
+  return false;
+}
+
+bool USBAudioComponent::probe_output_(uac_host_device_handle_t handle, uint32_t dropped) {
+  uac_host_dev_info_t dev_info{};
+  esp_err_t err = uac_host_get_device_info(handle, &dev_info);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Failed to query Speaker interface info: %s", esp_err_to_name(err));
+    return false;
+  }
+  const uint8_t count = std::min(dev_info.iface_alt_num, MAX_SETTINGS);
+  uac_host_dev_alt_param_t *alts = this->probe_alts_.data();
+  for (uint8_t i = 0; i < count; i++) {
+    // A setting that cannot be read has no channels, so it is never chosen.
+    if (uac_host_get_device_alt_param(handle, i + 1, &alts[i]) != ESP_OK) {
+      alts[i] = {};
+    }
+  }
+  const audio::AudioStreamInfo info = this->endpoint_(Endpoint::SPEAKER).platform->get_configured_stream_info();
+  const uint32_t sample_rate = info.get_sample_rate();
+  SpeakerOutput &out = this->probe_result_;
+  out.output.kind = kind_of_terminal(dev_info.terminal_type);
+  out.output.alt = choose_alt(alts, count, sample_rate, info.get_bits_per_sample(), info.get_channels(), dropped);
+  out.bits = out.output.alt != 0 ? alts[out.output.alt - 1].subframe_size * 8 : 0;
+  out.channels = out.output.alt != 0 ? alts[out.output.alt - 1].channels : 0;
+  out.offers = other_offers(alts, count, sample_rate, info.get_bits_per_sample());
+  if (out.output.alt != 0) {
+    return true;
+  }
+
+  if (std::none_of(alts, alts + count, [sample_rate](const uac_host_dev_alt_param_t &alt) {
+        return alt_offers_rate(alt, sample_rate);
+      }) &&
+      out.offers.rate_count > 0) {
+    char rates[96];
+    size_t pos = 0;
+    for (uint8_t i = 0; i < out.offers.rate_count; i++) {
+      append(rates, sizeof(rates), pos, "%s%" PRIu32, i > 0 ? ", " : "", out.offers.rates[i]);
+    }
+    ESP_LOGW(TAG,
+             "Speaker interface %u does not offer %" PRIu32 " Hz, only %s Hz; the speaker, resampler and media "
+             "pipeline need the same rate",
+             dev_info.iface_num, sample_rate, rates);
+  } else if (dropped != 0) {
+    ESP_LOGW(TAG, "Speaker interface %u has no setting left that starts", dev_info.iface_num);
+  } else {
+    ESP_LOGW(TAG,
+             "Speaker interface %u does not support requested format (channels=%u bits=%u sample_rate=%" PRIu32 " Hz)",
+             dev_info.iface_num, info.get_channels(), info.get_bits_per_sample(), sample_rate);
+  }
+  this->log_settings_(handle, dev_info.iface_alt_num);
+  return true;
+}
+
+void USBAudioComponent::log_settings_(uac_host_device_handle_t handle, uint8_t count) {
+  // Wider than count, so 255 settings end the loop.
+  for (unsigned alt = 1; alt <= count; alt++) {
     uac_host_dev_alt_param_t alt_param{};
     if (uac_host_get_device_alt_param(handle, alt, &alt_param) != ESP_OK) {
       continue;
@@ -807,7 +1215,6 @@ bool USBAudioComponent::populate_stream_config_(Endpoint endpoint, uac_host_devi
       }
     }
   }
-  return false;
 }
 
 bool USBAudioComponent::apply_pending_speaker_controls_() {
