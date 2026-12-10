@@ -232,9 +232,9 @@ What follows from it:
 
 Untested: 32 bits other than the iFi's minute in 32-bit slots under [Status](#status), where how many of the bits
 the iFi uses is not known (the CA7 has no 32-bit setting; the Modi+ does and comes next), every format on the Modi+
-other than 48 kHz, 16-bit, and mono, 8 bits and rates below 44.1 kHz, which neither DAC offers. The speaker's own
-widening (a 16-bit stream into a 24- or 32-bit USB stream) has run on hardware only in that minute, 16 bits into
-32-bit slots: in the 24-bit runs above the samples reached the speaker already 24 bits wide.
+other than 48 kHz, 16-bit, and mono, 8 bits and rates below 44.1 kHz, which neither the CA7 nor the Modi+ offers. The
+speaker's own widening (a 16-bit stream into a 24- or 32-bit USB stream) has run on hardware only in that minute,
+16 bits into 32-bit slots: in the 24-bit runs above the samples reached the speaker already 24 bits wide.
 
 For a real 24-bit stream, the player has to ask the server for 24 bits. At 48 kHz with the `resampler` speaker
 kept, these are the parts of [the example](examples/esp32-s31-function-coreboard.yaml) that change:
@@ -332,14 +332,16 @@ these changes:
   headphones or speakers. The original only matches a setting by channels, bit resolution and rate.
 - A setting that cannot be streamed is kept with no channels, so it is never streamed: one without a data endpoint
   in its interface's direction, in UAC 1.0 one with an encoded format, a format type other than I or a descriptor
-  too short for its fields, and in UAC 2.0 one that is not Type I PCM or whose general descriptor is too short. The
-  UAC 1.0 and endpoint cases log a warning; the UAC 2.0 ones do not. A broken AudioControl header, or an interface
+  too short for its fields, and in UAC 2.0 one that is not Type I PCM or whose general descriptor is too short. A
+  UAC 2.0 setting whose format type descriptor is too short or not Type I keeps its channels and gets a subframe size
+  of 0 instead, which the driver refuses to start and the hub does not choose. The UAC 1.0 and endpoint cases log a
+  warning; the UAC 2.0 ones do not. A broken AudioControl header, or an interface
   without setting 0, is rejected; units, terminals and class-specific descriptors that do not fit their descriptor
   or block are not read. The offline tests replay descriptors broken on purpose under AddressSanitizer, and none of
   them stops the driver copy or makes it read outside the configuration descriptor.
 - Playback transfers are sized for the stream, not for the endpoint's largest packet. A DAC whose endpoint allows
-  large packets (the Modi+: 512 bytes for packets of about 24) took about 74 KB of internal memory for six transfers
-  and could fail to start; now it takes under 5 KB. Recording transfers keep the endpoint's packet size.
+  large packets (the Modi+: 512 bytes for packets of about 24 bytes) took about 74 KB of internal memory for six
+  transfers and could fail to start; now it takes under 5 KB. Recording transfers keep the endpoint's packet size.
 - Once a second the driver logs a warning if playback packets were skipped or failed, if a transfer had to wait for
   data, if the device's feedback moved far from the nominal rate, or if none of its feedback could be used.
 - It sets `CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE` to 4096 (UAC 2.0 configuration descriptors are long) and keeps
