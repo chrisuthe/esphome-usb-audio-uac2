@@ -131,9 +131,12 @@ Other outputs: interface 3 (speakers)
 
 A connected device that cannot play has its reason in the configuration dump too, in the words of the warning logged
 when it was plugged in: the missing rate and the rates it offers, no setting left that starts, or no setting for the
-requested format. While they apply to the output in use, the dump also repeats the warnings for a kind on the select
-or a `speaker_interface` the device cannot use, for narrower samples and for stereo mixed down to mono. A device
-plugged in at boot logs them before the network log is up.
+requested format; an output whose interface could not be read when it was plugged in is said to be so. With none of
+its interfaces open the hub is not told when such a device is unplugged, so the dump reads
+`Device connected: UNKNOWN` and goes on showing the reason until another device is plugged in or the board restarts.
+While they apply to the output in use, the dump also repeats the warnings for a kind on the select or a
+`speaker_interface` the device cannot use, for narrower samples and for stereo mixed down to mono. A device plugged in
+at boot logs them before the network log is up.
 
 The `usb_audio` here replaces the one in your ESPHome. It is a copy of ESPHome 2026.11.0b4's, so it lacks whatever
 later ESPHome versions change in theirs.

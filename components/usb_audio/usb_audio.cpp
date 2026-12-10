@@ -153,14 +153,19 @@ void USBAudioComponent::process_events_(uint32_t now) {
 void USBAudioComponent::dump_config() {
   const auto &speaker = this->endpoint_(Endpoint::SPEAKER);
   const auto &microphone = this->endpoint_(Endpoint::MICROPHONE);
+  // An unplug is heard only through an open interface
+  const char *connected = "NO";
+  if (speaker.handle.load() != nullptr || microphone.handle.load() != nullptr) {
+    connected = "YES";
+  } else if (this->output_count_ > 0) {
+    connected = "UNKNOWN";
+  }
   ESP_LOGCONFIG(TAG,
                 "USB Audio:\n"
                 "  Device connected: %s\n"
                 "  Speaker registered: %s\n"
                 "  Microphone registered: %s",
-                YESNO(speaker.handle.load() != nullptr || microphone.handle.load() != nullptr ||
-                      this->output_count_ > 0),
-                YESNO(speaker.platform != nullptr), YESNO(microphone.platform != nullptr));
+                connected, YESNO(speaker.platform != nullptr), YESNO(microphone.platform != nullptr));
   // Lines logged at plug-in during boot are gone before the network log is up
   if (speaker.handle.load() != nullptr) {
     this->log_speaker_output_(true);
@@ -171,7 +176,13 @@ void USBAudioComponent::dump_config() {
     return;
   }
   for (uint8_t i = 0; i < this->output_count_; i++) {
-    this->warn_cannot_play_(this->outputs_[i].output.iface, this->outputs_[i]);
+    const SpeakerOutput &out = this->outputs_[i];
+    if (out.probed && out.output.alt == 0 && out.cannot_play == CannotPlay::NONE) {
+      // Its probe could not open it or read its settings
+      ESP_LOGW(TAG, "Speaker interface %u could not be read when it was plugged in", out.output.iface);
+    } else {
+      this->warn_cannot_play_(out.output.iface, out);
+    }
   }
 }
 

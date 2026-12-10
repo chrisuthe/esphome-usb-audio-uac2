@@ -75,6 +75,8 @@ static struct FakeDriver {
   std::function<void()> on_alt_param;
   // Interfaces opened and closed, and the platform told a format, in order
   std::string trace;
+  // Opens of this interface fail
+  uint8_t refused{0};
 } g_driver;
 
 static const FakeInterface *find_interface(uint8_t number) {
@@ -120,6 +122,8 @@ esp_err_t uac_host_device_open(const uac_host_device_config_t *config, uac_host_
   const FakeInterface *iface = find_interface(config->iface_num);
   if (!g_driver.present || iface == nullptr)
     return ESP_ERR_NOT_FOUND;
+  if (config->iface_num == g_driver.refused)
+    return ESP_FAIL;
   for (auto &h : g_driver.handles) {
     // As the driver does, an interface that is open already is handed out again
     if (h.open && h.iface == iface) {
@@ -439,6 +443,7 @@ static void test_default_output() {
   }
   expect_logged(host_log_info, "INFO", at_plug_in);
   expect_dump_without_warnings(f);
+  expect_logged(host_log_config, "CONFIG", "Device connected: YES\n");
   expect_logged(host_log_config, "CONFIG", in_dump);
   f.done();
 }
@@ -803,13 +808,20 @@ static void test_rate_missing_at_boot() {
   f.setup();
   f.announce_all();
   pump(f.hub);
+  const char *reason = "Speaker interface 3 does not offer 48000 Hz, only 44100 Hz; the speaker, resampler and media "
+                       "pipeline need the same rate\n";
   dump_config(f);
-  expect_logged(host_log_config, "CONFIG", "Device connected: YES\n");
-  expect_warning("Speaker interface 3 does not offer 48000 Hz, only 44100 Hz; the speaker, resampler and media "
-                 "pipeline need the same rate\n");
+  // With no interface open the hub would not hear of an unplug
+  expect_logged(host_log_config, "CONFIG", "Device connected: UNKNOWN\n");
+  expect_warning(reason);
   // The settings were listed at plug-in
   if (!host_log_info.empty())
     fail("the config dump logged at INFO:\n%s", host_log_info.c_str());
+  unplug();
+  pump(f.hub);
+  dump_config(f);
+  expect_logged(host_log_config, "CONFIG", "Device connected: UNKNOWN\n");
+  expect_warning(reason);
   f.done();
 }
 
@@ -826,7 +838,7 @@ static void test_nothing_starts_in_the_dump() {
   expect_open(f, 0, 0);
   expect_said_again(f, {"Speaker interface 3 has no setting left that starts\n",
                         "Speaker interface 4 has no setting left that starts\n"});
-  expect_logged(host_log_config, "CONFIG", "Device connected: YES\n");
+  expect_logged(host_log_config, "CONFIG", "Device connected: UNKNOWN\n");
   f.done();
 }
 
@@ -837,7 +849,24 @@ static void test_format_missing_in_the_dump() {
   pump(f.hub);
   expect_said_again(f, {"Speaker interface 3 does not support requested format (channels=2 bits=16 sample_rate=48000 "
                         "Hz)\n"});
-  expect_logged(host_log_config, "CONFIG", "Device connected: YES\n");
+  expect_logged(host_log_config, "CONFIG", "Device connected: UNKNOWN\n");
+  f.done();
+}
+
+// Its probe could not open it, so no reason of the other kinds is known
+static void test_not_read_in_the_dump() {
+  Fixture f("not read, in the dump", {{3, false, SPEAKER_TERMINAL, {alt(2, 2, 16)}}});
+  g_driver.refused = 3;
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 0, 0);
+  expect_warning("Failed to open Speaker interface 3: ");
+  dump_config(f);
+  expect_logged(host_log_config, "CONFIG", "Device connected: UNKNOWN\n");
+  expect_warning("Speaker interface 3 could not be read when it was plugged in\n");
+  if (warnings() != 1)
+    fail("the config dump logged %d WARNINGs, 1 was expected:\n%s", warnings(), host_log_warnings.c_str());
   f.done();
 }
 
@@ -1224,6 +1253,7 @@ int main() {
   test_rate_missing_at_boot();
   test_nothing_starts_in_the_dump();
   test_format_missing_in_the_dump();
+  test_not_read_in_the_dump();
   test_choice_in_the_dump();
   test_narrowing_is_said();
   test_narrowing_in_the_dump();
