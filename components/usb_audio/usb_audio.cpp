@@ -470,11 +470,11 @@ void USBAudioComponent::choose_speaker_() {
     return;
   }
   if (chosen < 0) {
-    this->report_output_(-1, OutputKind::AUTOMATIC);
     // Each output's settings were logged by its probe.
     if (ep.active) {
       this->stream_failed_(Endpoint::SPEAKER);
     }
+    this->report_output_(-1, OutputKind::AUTOMATIC);
     return;
   }
 
@@ -659,15 +659,15 @@ void USBAudioComponent::on_opened_(const USBAudioEvent &event) {
       this->open_stream_(event.endpoint, ep.deferred_addr, ep.deferred_iface);
       return;
     }
-    if (event.endpoint == Endpoint::SPEAKER) {
-      this->report_output_(-1, OutputKind::AUTOMATIC);
-    }
     // Keep where the device is, so the next start() retries the open without a replug.
     ep.open_failed = true;
     ep.failed_addr = event.addr;
     ep.failed_iface = event.iface_num;
     if (ep.active) {
       this->stream_failed_(event.endpoint);
+    }
+    if (event.endpoint == Endpoint::SPEAKER) {
+      this->report_output_(-1, OutputKind::AUTOMATIC);
     }
     return;
   }
@@ -683,6 +683,7 @@ void USBAudioComponent::on_opened_(const USBAudioEvent &event) {
   }
   // The device that was being opened is still here, so a connect deferred meanwhile was a duplicate.
   ep.connect_deferred = false;
+  OutputKind kind = OutputKind::AUTOMATIC;
   if (event.endpoint == Endpoint::SPEAKER) {
     const int index = this->output_index_(ep.iface);
     if (event.seq != this->outputs_gen_ || index < 0) {
@@ -706,10 +707,13 @@ void USBAudioComponent::on_opened_(const USBAudioEvent &event) {
     if (ep.handle.load() == nullptr) {
       return;
     }
-    this->report_output_(ep.iface, out.output.kind);
+    kind = out.output.kind;
   }
   if (ep.active) {
     this->start_stream_(event.endpoint);
+  }
+  if (event.endpoint == Endpoint::SPEAKER) {
+    this->report_output_(ep.iface, kind);
   }
 }
 

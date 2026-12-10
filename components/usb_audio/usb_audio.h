@@ -117,7 +117,7 @@ class USBAudioComponent : public Component {
   OutputKind get_output_preference() const { return this->selector_; }
   /// Called in the main loop when the output open for playback changes; iface is -1 when none is open.
   void add_on_output_callback(std::function<void(int iface, OutputKind kind)> &&callback);
-  /// The output open for playback; false when none is.
+  /// The output the listeners were last told of, so one that reads it first stays in step; false when that was none.
   bool get_open_output(uint8_t &iface, OutputKind &kind) const;
 
   /// Start streaming as soon as the device is connected; the platform hears back through on_stream_state().
@@ -254,7 +254,8 @@ class USBAudioComponent : public Component {
   void drop_setting_();
   /// The open output, its setting and what else the device offers; at INFO, or in the config dump.
   void log_speaker_output_(bool config);
-  /// Tell the listeners the output open for playback, iface -1 for none, unless it is what they heard last.
+  /// Tell the listeners the output open for playback, iface -1 for none, unless it is what they heard last. Called last,
+  /// as a listener may change the selector.
   void report_output_(int iface, OutputKind kind);
 
   // Worker side: the only place that makes blocking driver calls after setup().

@@ -247,6 +247,8 @@ class FakePlatform : public USBAudioStream {
     }
     if (event == StreamEvent::LOST)
       this->lost++;
+    if (event == StreamEvent::FAILED)
+      this->failed++;
     if (this->requested) {
       this->requested = false;
       this->hub_.suspend(this->endpoint_);
@@ -263,6 +265,7 @@ class FakePlatform : public USBAudioStream {
   audio::AudioStreamInfo usb{};
   int told{0};
   int lost{0};
+  int failed{0};
   StreamEvent last{StreamEvent::RUNNING};
   bool running{false};
   bool requested{false};
@@ -902,6 +905,70 @@ static void test_not_in_use_before_a_device() {
   f.done();
 }
 
+// A listener that switches the selector from inside its call, as an automation on the sensor can, while a stream start
+// is due: the same as a switch just after the call
+static void test_switch_from_the_listener() {
+  Fixture f("switch from the listener", device_a());
+  f.setup();
+  // Asked of the hub directly, so the platform keeps its start across LOST, as the hub allows
+  f.hub.resume(Endpoint::SPEAKER);
+  bool switched = false;
+  f.hub.add_on_output_callback([&f, &switched](int iface, OutputKind kind) {
+    if (iface == 4 && !switched) {
+      switched = true;
+      f.hub.set_output_preference(OutputKind::SPEAKERS);
+    }
+  });
+  f.announce_all();
+  pump(f.hub);
+  expect_outputs(f, "4 headphones;3 speakers;");
+  if (f.speaker.failed != 0)
+    fail("the platform was told %d times that its stream failed", f.speaker.failed);
+  if (warnings() != 0)
+    fail("%d WARNINGs logged:\n%s", warnings(), host_log_warnings.c_str());
+  expect_open(f, 3, 1);
+  if (!f.speaker.running || g_driver.last_start_iface != 3)
+    fail("interface %u was started, 3 was expected to run", g_driver.last_start_iface);
+  expect_start(1, 48000);
+  // Setting 1 of interface 4 was not dropped
+  f.hub.set_output_preference(OutputKind::HEADPHONES);
+  pump(f.hub);
+  if (!f.speaker.running || g_driver.last_start_iface != 4)
+    fail("interface %u was started, 4 was expected to run", g_driver.last_start_iface);
+  expect_start(1, 48000);
+  expect_outputs(f, "4 headphones;3 speakers;4 headphones;");
+  if (f.speaker.failed != 0 || warnings() != 0)
+    fail("the platform was told %d times that its stream failed, and %d WARNINGs were logged:\n%s", f.speaker.failed,
+         warnings(), host_log_warnings.c_str());
+  f.done();
+}
+
+// The same when the listener hears -1 for an output that failed to open: as after a switch just after the call, the
+// failed open waits for the next start
+static void test_switch_from_the_listener_after_a_failed_open() {
+  Fixture f("switch from the listener after a failed open", device_a());
+  f.setup();
+  f.announce_all();
+  pump(f.hub);
+  expect_open(f, 4, 1);
+  // Interface 3 can no longer be opened
+  g_driver.interfaces[0].number = 9;
+  f.hub.add_on_output_callback([&f](int iface, OutputKind kind) {
+    if (iface < 0)
+      f.hub.set_output_preference(OutputKind::HEADPHONES);
+  });
+  f.hub.set_output_preference(OutputKind::SPEAKERS);
+  pump(f.hub);
+  expect_outputs(f, "4 headphones;-1;");
+  if (g_driver.open_handles != 0)
+    fail("%d handles are open before the next start", g_driver.open_handles);
+  f.speaker.resume();
+  pump(f.hub);
+  expect_open(f, 4, 1);
+  expect_outputs(f, "4 headphones;-1;4 headphones;");
+  f.done();
+}
+
 static void expect_published(const USBAudioOutputTextSensor &sensor, std::initializer_list<const char *> states) {
   std::string heard;
   for (const std::string &state : sensor.published)
@@ -974,6 +1041,8 @@ int main() {
   test_in_use_kind_missing();
   test_in_use_choice_without_effect();
   test_not_in_use_before_a_device();
+  test_switch_from_the_listener();
+  test_switch_from_the_listener_after_a_failed_open();
   test_sensor_follows_the_outputs();
   test_sensor_set_up_after_the_output_opened();
   printf("PASS\n");
