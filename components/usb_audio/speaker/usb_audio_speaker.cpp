@@ -4,8 +4,8 @@
 
 #include <algorithm>
 #include <cinttypes>
-#include <cstring>
 
+#include "esphome/components/usb_audio/convert.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "esp_err.h"
@@ -21,23 +21,33 @@ static constexpr size_t MAX_TIMEOUT_RETRIES = 4;
 static constexpr uint32_t RING_LOG_INTERVAL_MS = 10000;
 // Zeros are silence for the signed PCM the driver streams; 240 is a whole number of frames for every format.
 static constexpr uint8_t SILENCE[240] = {};
-// Widened samples go to the driver in pieces of this size; a whole number of frames for every format.
-static constexpr size_t WIDEN_BYTES = 960;
+// Converted frames go to the driver in pieces of this size; a whole number of frames for every format.
+static constexpr size_t CONVERT_BYTES = 960;
 // Narrower audio than this is unsigned and is not widened.
 static constexpr uint8_t MIN_WIDENED_BITS = 16;
 
 void USBAudioSpeaker::setup() {
-  const auto &info = this->usb_stream_info_;
-  this->write_chunk_ = info.frames_to_bytes(std::max<uint32_t>(info.bytes_to_frames(this->buffer_size_ / 4), 1));
-  this->frame_bytes_ = info.frames_to_bytes(1);
+  this->set_usb_format(this->configured_info_);
   // The driver groups its packets into transfers of CONFIG_UAC_NUM_PACKETS_PER_URB milliseconds and keeps
   // CONFIG_UAC_NUM_ISOC_URBS of them in flight. How many bytes a transfer takes is the driver's to say.
   this->transfer_us_ = CONFIG_UAC_NUM_PACKETS_PER_URB * 1000;
   this->in_flight_us_ = CONFIG_UAC_NUM_ISOC_URBS * this->transfer_us_;
-  // About 10 ms per report, like the I2S speaker's DMA buffers.
-  this->report_frames_ = std::max<uint32_t>(info.get_sample_rate() / 100, 1);
   // start(), stop() and finish() wake the loop.
   this->disable_loop();
+}
+
+void USBAudioSpeaker::set_usb_format(const audio::AudioStreamInfo &usb_info) {
+  // As many frames as of the configured format, counted in the USB format's bytes.
+  const uint32_t chunk_frames = std::max<uint32_t>(this->configured_info_.bytes_to_frames(this->buffer_size_ / 4), 1);
+  const uint32_t limit_frames = this->configured_info_.bytes_to_frames(this->buffer_size_);
+  portENTER_CRITICAL(&this->taken_lock_);
+  this->usb_info_ = usb_info;
+  this->write_chunk_ = usb_info.frames_to_bytes(chunk_frames);
+  this->frame_bytes_ = usb_info.frames_to_bytes(1);
+  // About 10 ms per report, like the I2S speaker's DMA buffers.
+  this->report_frames_ = std::max<uint32_t>(usb_info.get_sample_rate() / 100, 1);
+  this->ring_limit_ = usb_info.frames_to_bytes(limit_frames);
+  portEXIT_CRITICAL(&this->taken_lock_);
 }
 
 void USBAudioSpeaker::dump_config() {
@@ -48,8 +58,8 @@ void USBAudioSpeaker::dump_config() {
                 "  Channels: %u\n"
                 "  Buffer size: %" PRIu32 "\n"
                 "  Write timeout: %" PRIu32 " ms",
-                this->usb_stream_info_.get_sample_rate(), this->usb_stream_info_.get_bits_per_sample(),
-                this->usb_stream_info_.get_channels(), this->buffer_size_, this->write_timeout_ms_);
+                this->configured_info_.get_sample_rate(), this->configured_info_.get_bits_per_sample(),
+                this->configured_info_.get_channels(), this->buffer_size_, this->write_timeout_ms_);
 }
 
 void USBAudioSpeaker::loop() {
@@ -96,7 +106,7 @@ void USBAudioSpeaker::loop() {
     if (now - this->last_ring_log_ms_ >= RING_LOG_INTERVAL_MS) {
       this->last_ring_log_ms_ = now;
       ESP_LOGD(TAG, "Ring buffer: %" PRIu32 " of %" PRIu32 " bytes, next transfer %" PRIu32, this->ring_bytes_.load(),
-               this->buffer_size_, this->next_transfer_size_.load());
+               this->ring_limit_, this->next_transfer_size_.load());
     }
   }
   if (!this->finishing_ && !this->flush_tail_()) {
@@ -232,27 +242,17 @@ size_t USBAudioSpeaker::play(const uint8_t *data, size_t length) { return this->
 
 size_t USBAudioSpeaker::play_internal_(const uint8_t *data, size_t length, uint32_t budget_ms) {
   const uint8_t audio_bits = this->audio_stream_info_.get_bits_per_sample();
-  const uint8_t usb_bits = this->usb_stream_info_.get_bits_per_sample();
-  // Narrower samples are widened here: a media player hands out 16-bit audio, and a DAC may offer only 24 or 32
-  // bits.
-  const bool widen = audio_bits < usb_bits;
-  if (this->audio_stream_info_.get_sample_rate() != this->usb_stream_info_.get_sample_rate() ||
-      this->audio_stream_info_.get_channels() != this->usb_stream_info_.get_channels() || audio_bits > usb_bits ||
-      (widen && (audio_bits < MIN_WIDENED_BITS || audio_bits % 8 != 0))) {
+  const uint8_t audio_channels = this->audio_stream_info_.get_channels();
+  const uint8_t configured_bits = this->configured_info_.get_bits_per_sample();
+  // Narrower samples are accepted: a media player hands out 16-bit audio, and a DAC may offer only 24 or 32 bits.
+  const bool narrower = audio_bits < configured_bits;
+  if (this->audio_stream_info_.get_sample_rate() != this->configured_info_.get_sample_rate() ||
+      audio_channels != this->configured_info_.get_channels() || audio_bits > configured_bits ||
+      (narrower && (audio_bits < MIN_WIDENED_BITS || audio_bits % 8 != 0))) {
     // Playing it through the configured stream would change the speed and channel layout.
-    if (!this->format_mismatch_.exchange(true)) {
-      const auto &info = this->audio_stream_info_;
-      ESP_LOGE(TAG,
-               "Audio format (%" PRIu32 " Hz, %u bits, %u channels) does not match the USB stream; use a resampler "
-               "speaker",
-               info.get_sample_rate(), info.get_bits_per_sample(), info.get_channels());
-    }
-    if (budget_ms > 0) {
-      vTaskDelay(pdMS_TO_TICKS(budget_ms));
-    }
+    this->refuse_audio_(budget_ms);
     return 0;
   }
-  this->format_mismatch_ = false;
 
   if (this->state_ != speaker::STATE_RUNNING) {
     this->start();
@@ -266,13 +266,14 @@ size_t USBAudioSpeaker::play_internal_(const uint8_t *data, size_t length, uint3
   // Counted before the hub's handle is read, so the hub never closes the device under this call.
   this->writes_in_flight_.fetch_add(1);
 
-  // What the caller counts in; the same as frame_bytes_ unless the samples are widened.
+  // What the caller counts in.
   const size_t audio_frame_bytes = this->audio_stream_info_.frames_to_bytes(1);
   // Runs on the caller's task, so the cached loop time does not apply.
   const uint32_t start_ms = millis();
   uint32_t now = start_ms;
   size_t written = 0;
   size_t timeout_retries = 0;
+  bool refused = false;
   // Only while the stream runs: after a stop and a new start the driver is active again before the count has its
   // starting point, and nothing it takes until then is counted.
   while (written < length && this->state_ == speaker::STATE_RUNNING) {
@@ -280,12 +281,22 @@ size_t USBAudioSpeaker::play_internal_(const uint8_t *data, size_t length, uint3
     if (budget_ms > 0 && elapsed >= budget_ms) {
       break;
     }
-    // In the USB stream's bytes. Widened audio goes out in whole frames of the caller's.
+    // A writer waiting across a stop can find another USB format once the stream runs again, so each write takes the
+    // format and the values derived from it afresh, all of one format.
+    portENTER_CRITICAL(&this->taken_lock_);
+    const audio::AudioStreamInfo usb_info = this->usb_info_;
+    const uint32_t usb_frame_bytes = this->frame_bytes_;
+    const uint32_t write_chunk = this->write_chunk_;
+    const uint32_t ring_limit = this->ring_limit_;
+    portEXIT_CRITICAL(&this->taken_lock_);
+    const bool convert = audio_bits != usb_info.get_bits_per_sample() || audio_channels != usb_info.get_channels();
+    // In the USB format's bytes. Converted audio goes out in whole frames of the caller's.
     size_t chunk = 0;
     if (!this->flushing_) {
-      chunk = widen ? std::min<size_t>({(length - written) / audio_frame_bytes * this->frame_bytes_, this->write_chunk_,
-                                        this->ring_room_(), WIDEN_BYTES})
-                    : std::min<size_t>({length - written, this->write_chunk_, this->ring_room_()});
+      const size_t room = this->ring_room_(ring_limit, usb_frame_bytes);
+      chunk = convert ? std::min<size_t>({(length - written) / audio_frame_bytes * usb_frame_bytes, write_chunk, room,
+                                          CONVERT_BYTES})
+                      : std::min<size_t>({length - written, write_chunk, room});
     }
     if (chunk == 0) {
       // Back-pressure: wait for the driver to take a transfer, or for loop() to finish padding a tail.
@@ -297,12 +308,16 @@ size_t USBAudioSpeaker::play_internal_(const uint8_t *data, size_t length, uint3
       continue;
     }
     const uint32_t timeout_ms = budget_ms > 0 ? budget_ms - elapsed : 0;
-    const esp_err_t err = widen ? this->write_widened_(data + written, chunk, audio_bits / 8, timeout_ms)
-                                : this->write_(data + written, chunk, timeout_ms, false);
+    const esp_err_t err = convert ? this->write_converted_(data + written, chunk / usb_frame_bytes, audio_bits / 8,
+                                                           audio_channels, usb_info, timeout_ms)
+                                  : this->write_(data + written, chunk, timeout_ms, false);
     now = millis();
     if (err == ESP_OK) {
-      written += chunk / this->frame_bytes_ * audio_frame_bytes;
+      written += chunk / usb_frame_bytes * audio_frame_bytes;
       timeout_retries = 0;
+    } else if (err == ESP_ERR_NOT_SUPPORTED) {
+      refused = true;
+      break;
     } else if (err == ESP_ERR_INVALID_STATE) {
       // The device went away.
       break;
@@ -318,14 +333,34 @@ size_t USBAudioSpeaker::play_internal_(const uint8_t *data, size_t length, uint3
   if (this->audio_tail_bytes_() > 0) {
     this->enable_loop_soon_any_context();
   }
+  if (refused) {
+    // The converter cannot make the USB format from this audio.
+    this->refuse_audio_(budget_ms);
+  } else if (written > 0) {
+    this->format_mismatch_ = false;
+  }
   return written;
 }
 
-size_t USBAudioSpeaker::ring_room_() const {
-  // Whole frames up to buffer_size_. ring_bytes_ is never below the real fill, so a write of this much does not wait.
+void USBAudioSpeaker::refuse_audio_(uint32_t budget_ms) {
+  if (!this->format_mismatch_.exchange(true)) {
+    const auto &info = this->audio_stream_info_;
+    ESP_LOGE(TAG,
+             "Audio format (%" PRIu32 " Hz, %u bits, %u channels) does not match the USB stream; use a resampler "
+             "speaker",
+             info.get_sample_rate(), info.get_bits_per_sample(), info.get_channels());
+  }
+  // Wait out the budget so a pipeline task retrying play() does not spin.
+  if (budget_ms > 0) {
+    vTaskDelay(pdMS_TO_TICKS(budget_ms));
+  }
+}
+
+size_t USBAudioSpeaker::ring_room_(uint32_t limit, uint32_t frame_bytes) const {
+  // ring_bytes_ is never below the real fill, so a write of this much does not wait.
   const uint32_t ring = this->ring_bytes_;
-  const uint32_t room = ring < this->buffer_size_ ? this->buffer_size_ - ring : 0;
-  return room - room % this->frame_bytes_;
+  const uint32_t room = ring < limit ? limit - ring : 0;
+  return room - room % frame_bytes;
 }
 
 esp_err_t USBAudioSpeaker::write_(const uint8_t *data, size_t length, uint32_t timeout_ms, bool padding) {
@@ -345,18 +380,17 @@ esp_err_t USBAudioSpeaker::write_(const uint8_t *data, size_t length, uint32_t t
   return err;
 }
 
-esp_err_t USBAudioSpeaker::write_widened_(const uint8_t *data, size_t usb_bytes, size_t audio_sample_bytes,
-                                          uint32_t timeout_ms) {
-  // On the caller's stack, and only when samples are widened.
-  uint8_t widened[WIDEN_BYTES];
-  const size_t usb_sample_bytes = this->usb_stream_info_.get_bits_per_sample() / 8;
-  // The samples are little-endian and signed: the caller's bytes on top and zeros below keep the value.
-  const size_t zeros = usb_sample_bytes - audio_sample_bytes;
-  for (uint8_t *out = widened; out < widened + usb_bytes; out += usb_sample_bytes, data += audio_sample_bytes) {
-    std::memset(out, 0, zeros);
-    std::memcpy(out + zeros, data, audio_sample_bytes);
+esp_err_t USBAudioSpeaker::write_converted_(const uint8_t *data, size_t frames, uint8_t audio_sample_bytes,
+                                            uint8_t audio_channels, const audio::AudioStreamInfo &usb_info,
+                                            uint32_t timeout_ms) {
+  // On the caller's stack, and only when the formats differ.
+  uint8_t converted[CONVERT_BYTES];
+  const size_t bytes = convert_frames(data, audio_sample_bytes, audio_channels, converted,
+                                      usb_info.get_bits_per_sample() / 8, usb_info.get_channels(), frames);
+  if (bytes == 0) {
+    return ESP_ERR_NOT_SUPPORTED;
   }
-  return this->write_(widened, usb_bytes, timeout_ms, false);
+  return this->write_(converted, bytes, timeout_ms, false);
 }
 
 void USBAudioSpeaker::pad_with_silence_() {
@@ -366,9 +400,11 @@ void USBAudioSpeaker::pad_with_silence_() {
   }
   // Counted before the hub's handle is read, so the hub never closes the device under this call.
   this->writes_in_flight_.fetch_add(1);
-  const size_t piece = sizeof(SILENCE) - sizeof(SILENCE) % this->usb_stream_info_.frames_to_bytes(1);
+  // The USB format changes only on this loop, so it is read without the lock.
+  const size_t piece = sizeof(SILENCE) - sizeof(SILENCE) % this->frame_bytes_;
   while (this->pad_remaining_ > 0) {
-    const size_t chunk = std::min<size_t>({this->pad_remaining_, piece, this->ring_room_()});
+    const size_t chunk =
+        std::min<size_t>({this->pad_remaining_, piece, this->ring_room_(this->ring_limit_, this->frame_bytes_)});
     if (chunk == 0 || this->write_(SILENCE, chunk, 0, true) != ESP_OK) {
       // A full buffer; the rest is written on a later loop().
       break;
@@ -423,7 +459,7 @@ void USBAudioSpeaker::on_transfer_taken(const uac_host_tx_progress_t &progress) 
       const int64_t finish_us = std::min<int64_t>(start_us + static_cast<int64_t>(transfers) * this->transfer_us_,
                                                   now_us + this->in_flight_us_);
       this->last_finish_us_ = finish_us;
-      this->unreported_frames_ += this->usb_stream_info_.bytes_to_frames(audio);
+      this->unreported_frames_ += this->usb_info_.bytes_to_frames(audio);
       // Batched like the I2S speaker's DMA buffers: about every 10 ms, and once the caller's audio runs out.
       if (this->unreported_frames_ > 0 &&
           (this->unreported_frames_ >= this->report_frames_ || audio == ring - padding)) {

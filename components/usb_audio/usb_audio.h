@@ -43,6 +43,9 @@ class USBAudioStream {
   uint32_t get_buffer_size() const { return this->buffer_size_; }
   /// The fixed format the hub opens the stream with.
   virtual audio::AudioStreamInfo get_usb_stream_info() = 0;
+  /// The format of the setting the hub opened; bits are the subframe size times 8. Called on the main loop while the
+  /// stream is stopped. A platform never told streams its configured format.
+  virtual void set_usb_format(const audio::AudioStreamInfo &usb_info) {}
   virtual void on_stream_state(StreamEvent event) = 0;
   /// No platform task is inside a read or write call on the device; the hub closes a lost device only then.
   virtual bool stream_idle() const = 0;

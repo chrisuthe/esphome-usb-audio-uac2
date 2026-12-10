@@ -73,6 +73,10 @@ struct FakeDriver {
   // What the next transfer takes. A device's feedback can change it by a frame between two attempts, and the speaker
   // hears of the new size only at the next attempt.
   uint32_t transfer_bytes{TRANSFER_BYTES};
+  // The size of the driver's ring buffer
+  uint32_t buffer_bytes{BUFFER_BYTES};
+  // When set, every write must be whole frames of this many bytes
+  uint32_t frame_bytes{0};
   // Runs once, right after the driver has taken its next transfer
   std::function<void()> after_take;
 
@@ -98,7 +102,10 @@ struct FakeDriver {
     }
   }
   esp_err_t write(size_t length) {
-    if (!this->active || this->fill + length > BUFFER_BYTES + 4) {
+    if (this->frame_bytes != 0 && length % this->frame_bytes != 0) {
+      fail("a write of %zu bytes is not whole frames of %" PRIu32 " bytes", length, this->frame_bytes);
+    }
+    if (!this->active || this->fill + length > this->buffer_bytes + 4) {
       // The hub reports a stream that is not active and a full buffer alike
       return ESP_ERR_TIMEOUT;
     }
@@ -448,6 +455,183 @@ static void test_other_formats_are_refused() {
   printf("ok: %s\n", g_test);
 }
 
+// The hub tells the speaker the format of the setting it opened, which can differ from the configured one in sample
+// size and channel count. The speaker converts on the way out; play() answers in the caller's bytes and the frames
+// reported back are the caller's frames. The driver's ring buffer holds the configured frames that fit the speaker's
+// buffer, in the USB format's bytes.
+static void test_hub_sets_the_usb_format() {
+  struct Case {
+    audio::AudioStreamInfo configured;
+    uint8_t audio_bits;
+    audio::AudioStreamInfo usb;
+    size_t sent;
+    uint32_t driver_buffer;
+  };
+  for (const Case &c : {Case{{16, 2, 48000}, 16, {32, 2, 48000}, 5760, 12800},
+                        Case{{16, 2, 48000}, 16, {16, 1, 48000}, 1440, 3200},
+                        Case{{24, 2, 48000}, 24, {16, 2, 48000}, 2880, 4264},
+                        Case{{24, 2, 48000}, 16, {16, 2, 48000}, 2880, 4264}}) {
+    const audio::AudioStreamInfo audio_info(c.audio_bits, 2, 48000);
+    char name[80];
+    snprintf(name, sizeof(name), "%u-bit audio, configured %u/%u, USB %u/%u", c.audio_bits,
+             c.configured.get_bits_per_sample(), c.configured.get_channels(), c.usb.get_bits_per_sample(),
+             c.usb.get_channels());
+    USBAudioComponent hub;
+    TestSpeaker speaker(c.configured, BUFFER_BYTES, 100);
+    speaker.set_parent(&hub);
+    speaker.setup();
+    new_test("the hub sets the USB format", speaker);
+    speaker.set_usb_format(c.usb);
+    g_driver.buffer_bytes = c.driver_buffer;
+    g_driver.transfer_bytes = c.usb.frames_to_bytes(144);  // 3 ms of 48 kHz
+    g_driver.frame_bytes = c.usb.frames_to_bytes(1);
+    uint32_t reported = 0;
+    speaker.add_audio_output_callback([&reported](uint32_t frames, int64_t) { reported += frames; });
+    speaker.set_audio_stream_info(audio_info);
+
+    start_stream(speaker);
+    const uint32_t frames = 720;  // five transfers
+    const size_t in_total = audio_info.frames_to_bytes(frames);
+    for (size_t i = 0; i < in_total; i++) {
+      g_audio[i] = static_cast<uint8_t>(i * 7 + 1);
+    }
+    g_sent.clear();
+    size_t written = 0;
+    for (int i = 0; i < 200 && written < in_total; i++) {
+      written += speaker.play(g_audio + written, in_total - written, 0);
+      expect_count_matches(speaker, "after a write");
+      g_driver.complete();
+      speaker.loop();
+      g_time_ms += 3;
+    }
+    if (written != in_total) {
+      fail("%s: play() took %zu of %zu bytes", name, written, in_total);
+    }
+    if (g_sent.size() != c.sent) {
+      fail("%s: the driver got %zu bytes, %zu were expected", name, g_sent.size(), c.sent);
+    }
+    const size_t in_sample = c.audio_bits / 8;
+    const size_t out_sample = c.usb.get_bits_per_sample() / 8;
+    for (size_t sample = 0; sample < frames * c.usb.get_channels(); sample++) {
+      const uint8_t *out = &g_sent[sample * out_sample];
+      uint8_t expected[4];
+      if (c.usb.get_channels() == 1) {
+        // The floor of half of left plus right, both 16 bits here
+        const uint8_t *in = &g_audio[sample * 2 * in_sample];
+        const int left = static_cast<int16_t>(in[0] | in[1] << 8);
+        const int right = static_cast<int16_t>(in[2] | in[3] << 8);
+        const int mixed = (left + right) >> 1;
+        expected[0] = static_cast<uint8_t>(mixed);
+        expected[1] = static_cast<uint8_t>(mixed >> 8);
+      } else {
+        // The top bytes of the sample, with zero bytes below when the USB sample is larger
+        const uint8_t *in = &g_audio[sample * in_sample];
+        for (size_t b = 0; b < out_sample; b++) {
+          expected[b] = b + in_sample < out_sample ? 0 : in[b + in_sample - out_sample];
+        }
+      }
+      for (size_t b = 0; b < out_sample; b++) {
+        if (out[b] != expected[b]) {
+          fail("%s: sample %zu byte %zu is 0x%02X, 0x%02X was expected", name, sample, b, out[b], expected[b]);
+        }
+      }
+    }
+    expect_finish_stops(speaker);
+    if (reported != frames) {
+      fail("%s: %" PRIu32 " frames were reported as played, %" PRIu32 " were written", name, reported, frames);
+    }
+  }
+
+  // A format the converter cannot make from the audio is refused, not spun on
+  {
+    const audio::AudioStreamInfo info(16, 2, 48000);
+    USBAudioComponent hub;
+    TestSpeaker speaker(info, BUFFER_BYTES, 100);
+    speaker.set_parent(&hub);
+    speaker.setup();
+    new_test("the hub sets the USB format", speaker);
+    speaker.set_usb_format(audio::AudioStreamInfo(8, 2, 48000));
+    g_driver.transfer_bytes = 288;
+    start_stream(speaker);
+    g_sent.clear();
+    const size_t written = speaker.play(g_audio, 1200, 0);
+    if (written != 0 || !g_sent.empty()) {
+      fail("16-bit audio into an 8-bit USB format: play() took %zu bytes and the driver got %zu", written,
+           g_sent.size());
+    }
+  }
+  printf("ok: %s\n", g_test);
+}
+
+// A caller is inside play(), waiting for room in a full buffer, when the stream is stopped, the hub gives the speaker
+// another USB format and the stream runs again. What the driver gets afterwards is the caller's audio in the new
+// format, and play() still answers in the caller's bytes.
+static void test_writer_waiting_across_a_format_change() {
+  const audio::AudioStreamInfo info(16, 2, 48000);
+  const audio::AudioStreamInfo usb(32, 2, 48000);
+  USBAudioComponent hub;
+  TestSpeaker speaker(info, BUFFER_BYTES, 100);
+  speaker.set_parent(&hub);
+  speaker.setup();
+  new_test("a writer waiting for room across a format change", speaker);
+
+  start_stream(speaker);
+  const size_t total = 20000;
+  for (size_t i = 0; i < total; i++) {
+    g_audio[i] = static_cast<uint8_t>(i * 7 + 1);
+  }
+  g_sent.clear();
+  size_t sent_before = 0;
+  bool restarted = false;
+  g_while_waiting = [&]() {
+    speaker.stop();
+    speaker.loop();  // the main loop stops the stream and asks the hub to suspend
+    g_driver.suspend_requests = 0;
+    g_driver.suspend();  // the hub's worker
+    sent_before = g_sent.size();
+    speaker.set_usb_format(usb);  // the hub, on the main loop, opens a setting in another format
+    g_driver.buffer_bytes = 12800;
+    g_driver.transfer_bytes = usb.frames_to_bytes(144);
+    g_driver.frame_bytes = usb.frames_to_bytes(1);
+    speaker.start();
+    speaker.loop();
+    g_driver.resume_requests = 0;
+    g_driver.resume();
+    speaker.on_stream_state(StreamEvent::RUNNING);  // the main loop hears that the stream runs; the writer still waits
+    restarted = true;
+  };
+  size_t written = speaker.play(g_audio, total, 100);
+  if (!restarted) {
+    fail("the writer never had to wait for room");
+  }
+  expect_count_matches(speaker, "once the writer returned");
+  for (int i = 0; i < 200 && written < total; i++) {
+    written += speaker.play(g_audio + written, total - written, 0);
+    expect_count_matches(speaker, "after a write in the new format");
+    g_driver.complete();
+    speaker.loop();
+    g_time_ms += 3;
+  }
+  if (written != total) {
+    fail("play() took %zu of %zu bytes", written, total);
+  }
+  const size_t sent_after = g_sent.size() - sent_before;
+  if (sent_after != (total - sent_before) * 2) {
+    fail("the driver got %zu bytes after the format change for %zu bytes of audio, %zu were expected", sent_after,
+         total - sent_before, (total - sent_before) * 2);
+  }
+  for (size_t sample = 0; sample < sent_after / 4; sample++) {
+    const uint8_t *out = &g_sent[sent_before + sample * 4];
+    const uint8_t *in = &g_audio[sent_before + sample * 2];
+    if (out[0] != 0 || out[1] != 0 || out[2] != in[0] || out[3] != in[1]) {
+      fail("sample %zu after the format change is %02X %02X %02X %02X, 00 00 %02X %02X was expected", sample, out[0],
+           out[1], out[2], out[3], in[0], in[1]);
+    }
+  }
+  expect_finish_stops(speaker);
+  printf("ok: %s\n", g_test);
+}
+
 int main() {
   test_count_follows_the_driver();
 #ifndef STOCK_SPEAKER
@@ -455,6 +639,8 @@ int main() {
   test_tail_flush_cut_short_by_the_driver();
   test_narrower_samples_are_widened();
   test_other_formats_are_refused();
+  test_hub_sets_the_usb_format();
+  test_writer_waiting_across_a_format_change();
 #endif
   test_volume_change_while_playing();
   printf("PASS\n");
