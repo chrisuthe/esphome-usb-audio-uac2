@@ -39,21 +39,25 @@ The aim is for this repository to become unnecessary: its parts are being offere
   was changed twice while music played, between Speakers and Automatic. Each time the log shows the output closed
   and the other opened and resumed within about a second, with no skipped or failed packet after. At the first
   switch, to the headphone output, the sound was heard to move after a short gap, and the text sensor then showed
-  `interface 4 (headphones)`; the second was not checked by ear or on the text sensor. After a restart with Speakers
-  chosen, the select showed `Speakers`, the text sensor `interface 3 (speakers)`, and it was heard playing on that
-  output. No other device with several outputs has been run with the selector, and
-  Line out and Digital out have not been chosen on a device that has them.
+  `interface 4 (headphones)`; at the second, back to interface 3, nothing was recorded by ear, and the text sensor
+  was not read before the board was restarted 11 seconds later. After a restart with Speakers chosen, the select
+  showed `Speakers`, the text sensor `interface 3 (speakers)`, and it was heard playing on that output. When the CA7
+  was unplugged, the text sensor showed `none`. No other device with several outputs has been run with the
+  selector, and Line out and Digital out have not been chosen on a device that has them.
 - **Not run on hardware:** the ESP32-P4, Full-Speed ports (ESP32-S2, ESP32-S3), ESP-IDF 5.x, devices behind a hub,
   and the formats listed as untested under [Formats tested](#formats-tested).
   [minimal.yaml](examples/minimal.yaml) compiles for the ESP32-P4 and the ESP32-S3 with ESP-IDF 5.5.6, which is all
   that is known about them. A device that refuses a rate change has only run in the offline tests. So have recording
   through a device that needs conversion (the microphone's nearest setting and its conversion), a device that plays
-  mono only, and the ASUS/Realtek card whose descriptor is in the tests. Whether samples narrower than their slot (24
-  bits in 4 bytes) have played on hardware is not known: they have run in the offline tests, and none of the devices
-  whose descriptors are in the tests has them, but how many bits of its 32-bit slots the iFi uses was not recorded
-  and its descriptor was not captured. Feedback has been read on hardware from two devices, the Modi+ and the iFi
-  (`feedback 47999 to 48000 Hz in 1024 reads, 1 ignored` in the iFi's minute). Which unit the iFi sends it in was
-  not recorded, so whether feedback in any unit but the Modi+'s has run on hardware is not known.
+  mono only, and the ASUS/Realtek card whose descriptor is in the tests. Recording has not been run on hardware since
+  the microphone began to take the nearest setting, start it by naming it and convert from it; the recording runs
+  above were made before that. The offline tests start a recording by naming its setting, through the driver copy,
+  from the CA7's and a webcam's descriptors. Whether samples narrower than their slot (24 bits in 4 bytes) have
+  played on hardware is not known: they have run in the offline tests, and none of the devices whose descriptors are
+  in the tests has them, but how many bits of its 32-bit slots the iFi uses was not recorded and its descriptor was
+  not captured. Feedback has been read on hardware from two devices, the Modi+ and the iFi (`feedback 47999 to 48000
+  Hz in 1024 reads, 1 ignored` in the iFi's minute). Which unit the iFi sends it in was not recorded, so whether
+  feedback in any unit but the Modi+'s has run on hardware is not known.
 
 Started by its format, a UAC 1.0 device gets the same requests and packets from the driver copy as from the original
 driver; the offline tests compare the two on a UAC 1.0 speaker, a Beosound A1's descriptor and a webcam microphone.
@@ -105,15 +109,16 @@ text_sensor:
     name: "USB output in use"
 ```
 
-The format lines are optional; the `speaker` defaults to 48000 Hz, 16-bit, 2 channels. Sample size and channel count
-are a wish: the hub takes the device's nearest alternate setting (the same channel count first, then the same sample
-size, then the next wider, then the next narrower), and the `speaker` and the `microphone` convert to and from it. An
-8-bit wish is the exception: only an 8-bit setting with the same channel count meets it. A conversion that loses
-something logs a warning (wider samples to narrower, stereo mixed down to mono); narrower samples are widened without
-one. The rate is a requirement, as nothing converts it: a device without the configured rate stays silent, and the
-log names the rates it offers (`Speaker interface <N> does not offer <rate> Hz, only <rates> Hz; the speaker,
-resampler and media pipeline need the same rate`). Put a `resampler` speaker in front of the `speaker` for sources at
-other rates.
+The format lines are optional; the `speaker` defaults to 48000 Hz, 16-bit, 2 channels. Without them the `microphone`
+asks for 16000 Hz, 16-bit, mono, and few devices offer 16000 Hz, so the block above keeps the microphone's
+`sample_rate` line. Sample size and channel count are a wish: the hub takes the device's nearest alternate setting (the
+same channel count first, then the same sample size, then the next wider, then the next narrower), and the `speaker`
+and the `microphone` convert to and from it. An 8-bit wish is the exception: only an 8-bit setting with the same
+channel count meets it. A conversion that loses something logs a warning (wider samples to narrower, stereo mixed down
+to mono); narrower samples are widened without one. The rate is a requirement, as nothing converts it: a device
+without the configured rate stays silent, and the log names the rates it offers (`Speaker interface <N> does not offer
+<rate> Hz, only <rates> Hz; the speaker, resampler and media pipeline need the same rate`). Put a `resampler` speaker
+in front of the `speaker` for sources at other rates.
 
 When a device is plugged in, and in the configuration dump, the log shows the output in use and its setting, what
 else that output offers, and the device's other outputs:
@@ -123,6 +128,12 @@ Speaker: interface 4 (headphones), setting 1: 48000 Hz, 16-bit, 2 channels
 This output also offers 24-bit and 44100, 96000 Hz; set bits_per_sample or sample_rate on the usb_audio speaker to use them
 Other outputs: interface 3 (speakers)
 ```
+
+A connected device that cannot play has its reason in the configuration dump too, in the words of the warning logged
+when it was plugged in: the missing rate and the rates it offers, no setting left that starts, or no setting for the
+requested format. While they apply to the output in use, the dump also repeats the warnings for a kind on the select
+or a `speaker_interface` the device cannot use, for narrower samples and for stereo mixed down to mono. A device
+plugged in at boot logs them before the network log is up.
 
 The `usb_audio` here replaces the one in your ESPHome. It is a copy of ESPHome 2026.11.0b4's, so it lacks whatever
 later ESPHome versions change in theirs.
@@ -143,6 +154,11 @@ later ESPHome versions change in theirs.
   on the headphone output, else on the first usable playback interface the device announces. A kind or interface the
   device lacks logs a warning, and the next rule applies. The CUBILUX CA7 has two outputs, and its headphone jack,
   interface 4, is chosen without the option. The log lists a device's outputs when it connects.
+
+  Earlier versions played a device with several playback interfaces on the first one it announced, unless
+  `speaker_interface` named another; now the headphone output comes first. On the CA7 without the option that moves
+  the sound from the rear output (interface 3) to the headphone jack (interface 4). To keep the rear output, set
+  `speaker_interface: 3`, or choose Speakers on the select.
 
 There is no such option for recording yet: `usb_audio` opens the first recording interface a device announces.
 
@@ -386,6 +402,16 @@ High-Speed port on such a build (ESP32-P4) is untested and may lose packets.
 - Two playback reports that arrive out of order can put an older transfer size back until the driver's next attempt
   corrects it.
 - A writer that is held up for a whole stop and start of the stream can write into the restarted stream early.
+- **A device unplugged while the hub closes one of its interfaces** meets a race in the driver. The hub closes an
+  interface of a connected device after each probe at plug-in and at each switch of output; earlier versions did so
+  only when the board restarted. `uac_host_device_close()` keeps the interface's lock through a 50 ms wait and frees
+  the interface, and with the device's last open interface the device too. The driver's disconnect handler closes
+  each interface of the device as well: it can fail its `assert` that the device is still listed, wait on the lock
+  that the hub's close then deletes, or use the freed interface. It has not been seen on hardware.
+- **A restart while audio plays** took about a second longer and logged one warning, `usb_audio did not complete
+  teardown within 1000 ms`. Seen once, on 2026-12-10 with the CUBILUX CA7: the board then restarted, kept the
+  chosen output, and the CA7 played afterwards. Restarts made while nothing played logged no such line. Whether
+  earlier versions do the same has not been tried.
 
 ## Tests
 
