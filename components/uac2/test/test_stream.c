@@ -397,6 +397,12 @@ static void run_clock(bool has_validity)
     restart_stream();
     expect_requests("restart at the same rate", "I0I0GI1");
 
+    // A device that stalls the SET_INTERFACE of a start once (CSR-based Bluetooth dongles do, after a suspend): the
+    // driver asks again and the stream starts
+    g_stall_set_interface = 1;
+    restart_stream();
+    expect_requests("restart with one SET_INTERFACE stalled", "I0I0GxI1");
+
     // The device is back at another rate and its clock never settles: the stream still starts, after a bounded wait
     g_dev_clock_hz[g_iface->iface_alt[g_iface->cur_alt].clock_id] = DEV_CLOCK_POWER_ON_HZ;
     g_dev_clock_settle_reads = 1000000;

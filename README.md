@@ -33,7 +33,7 @@ The aim is for this repository to become unnecessary: its parts are being offere
   that is known about them.
 
 UAC 1.0 devices go through the same code as in the original driver; the offline tests compare the two on a UAC 1.0
-speaker and a webcam microphone.
+speaker, a Beosound A1's descriptor and a webcam microphone.
 
 ## Use
 
@@ -228,8 +228,8 @@ A device's configuration descriptor is enough to add it to the offline tests, al
 ## What the components change
 
 **`uac2`** replaces the USB driver that `usb_audio` builds with the copy in
-[components/uac2/usb_host_uac](components/uac2/usb_host_uac). That copy is `espressif/usb_host_uac` 1.5.0 with
-Espressif's later fixes (esp-usb `master` at 1f3d4ce) and these changes:
+[components/uac2/usb_host_uac](components/uac2/usb_host_uac). That copy is `espressif/usb_host_uac` 1.5.1 with
+these changes:
 
 - UAC 2.0 descriptors: the AudioControl header, clock sources behind selectors and multipliers, AudioStreaming
   formats, Feature Units.
@@ -242,8 +242,6 @@ Espressif's later fixes (esp-usb `master` at 1f3d4ce) and these changes:
   kept in 16.16 fixed point.
 - `uac_host_device_get_tx_progress()`: what playback has really taken from the buffer, and what the next transfer
   needs.
-- A crash in the failure path of `uac_host_device_open()` is fixed
-  ([esp-usb issue 650](https://github.com/espressif/esp-usb/issues/650)).
 - Once a second the driver logs a warning if playback packets were skipped or failed, if a transfer had to wait for
   data, or if the device's feedback moved far from the nominal rate.
 - It sets `CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE` to 4096 (UAC 2.0 configuration descriptors are long) and keeps
@@ -274,10 +272,11 @@ The microphone is unchanged.
 The USB host library halts an isochronous channel after every transfer and enables it again in its interrupt
 handler, which has one microframe (125 µs) for that at High Speed. The handler runs from flash, and on the ESP32-S31
 it is sometimes too slow: the next transfer then loses its first packet. Here that cost 61 packets a minute.
-The details are in [esp-usb issue 654](https://github.com/espressif/esp-usb/issues/654), the fix for the library in
-[esp-usb pull request 656](https://github.com/espressif/esp-usb/pull/656).
+The details are in [esp-usb issue 654](https://github.com/espressif/esp-usb/issues/654). Espressif's fix for the
+library, [esp-usb pull request 659](https://github.com/espressif/esp-usb/pull/659), adds
+`CONFIG_USB_HOST_ISR_HANDLER_IN_IRAM` (off by default) and was not in a released `espressif/usb` in December 2026.
 
-Until that is released, the driver copy places the handler's code in RAM with its own linker fragment
+Until it is, the driver copy places the handler's code in RAM with its own linker fragment
 (`CONFIG_UAC_USB_INTERRUPT_PATH_IN_RAM`, on by default, about 11 KB of RAM). With it, no packet was lost in
 4,387,645 transfers. The fragment names the library as ESP-IDF 6 builds it (`libespressif__usb.a`,
 `libesp_hal_usb.a`). Where the USB host library is part of ESP-IDF itself (ESP-IDF 5.x), it has no effect; a
@@ -308,7 +307,7 @@ High-Speed port on such a build (ESP32-P4) is untested and may lose packets.
 ## Tests
 
 [components/uac2/test](components/uac2/test) builds the driver and the speaker natively against stand-ins for the
-USB host library, FreeRTOS and ESPHome, and replays descriptors captured from four devices through them. It needs
+USB host library, FreeRTOS and ESPHome, and replays descriptors captured from five devices through them. It needs
 Docker:
 
 ```sh
@@ -323,8 +322,10 @@ header of [docker.sh](components/uac2/test/docker.sh) says how it builds a firmw
 
 - UAC 2.0 in Espressif's driver has been asked for since 2025:
   [esp-usb issue 173](https://github.com/espressif/esp-usb/issues/173).
-- The crash in `uac_host_device_open()`: [esp-usb issue 650](https://github.com/espressif/esp-usb/issues/650).
-- The lost packets: [esp-usb issue 654](https://github.com/espressif/esp-usb/issues/654) and
+- The crash in `uac_host_device_open()`: [esp-usb issue 650](https://github.com/espressif/esp-usb/issues/650),
+  fixed in `usb_host_uac` 1.5.1.
+- The lost packets: [esp-usb issue 654](https://github.com/espressif/esp-usb/issues/654), fixed by
+  [pull request 659](https://github.com/espressif/esp-usb/pull/659), which took the place of
   [pull request 656](https://github.com/espressif/esp-usb/pull/656).
 - ESPHome takes the driver from Espressif's component registry, so its `usb_audio` can only follow once Espressif
   has released the driver side.

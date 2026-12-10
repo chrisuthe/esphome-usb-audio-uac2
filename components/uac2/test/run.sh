@@ -23,7 +23,7 @@ fi
 [ -f "$USB/src/usb_helpers.c" ] || { echo "No USB host library at '$USB'"; exit 1; }
 FLAGS="-std=gnu17 -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -Istubs \
   -I$USB/include -I../usb_host_uac/include \
-  -DUSB_HOST_UAC_VER_MAJOR=1 -DUSB_HOST_UAC_VER_MINOR=5 -DUSB_HOST_UAC_VER_PATCH=0"
+  -DUSB_HOST_UAC_VER_MAJOR=1 -DUSB_HOST_UAC_VER_MINOR=5 -DUSB_HOST_UAC_VER_PATCH=1"
 
 build() { # NAME SOURCE DRIVER_DIR [-DPATCHED]
   gcc $FLAGS $4 -I"$3" "$2" "$USB/src/usb_helpers.c" -lm -o "/tmp/$1" 2> "/tmp/$1.warn" || { cat "/tmp/$1.warn"; exit 1; }
@@ -87,6 +87,14 @@ for rate in 44100 48000; do
 done
 expect /tmp/uac1_new_44100.txt "sizes: 120000 packets in 40000 transfers, 21168000 bytes" "176 bytes: 108000" "180 bytes: 12000"
 expect /tmp/uac1_new_48000.txt "sizes: 120000 packets in 40000 transfers, 23040000 bytes"
+# The Beosound A1 (UAC 1.0) lists the class-specific endpoint descriptor before the standard one. A driver that stops
+# reading at the class-specific one never learns the endpoint's packet size and cannot start the stream.
+capture /tmp/a1_orig.txt /tmp/stream_orig descriptors/0cd4_102e.bin full 48000 16 2 sizes
+capture /tmp/a1_new.txt /tmp/stream_new descriptors/0cd4_102e.bin full 48000 16 2 sizes
+diff /tmp/a1_orig.txt /tmp/a1_new.txt > /dev/null \
+  || { echo "FAIL: the Beosound A1 differs between the original and the driver copy"; exit 1; }
+expect /tmp/a1_new.txt "start result: OK" "192 bytes: 120000"
+echo "ok: Beosound A1, class-specific endpoint descriptor first, identical to the original driver"
 capture /tmp/ca7_sizes.txt /tmp/stream_new descriptors/0bda_4f25.bin high 44100 16 2 sizes
 expect /tmp/ca7_sizes.txt "sizes: 120000 packets in 5000 transfers, 2646000 bytes" "20 bytes: 58500" "24 bytes: 61500"
 echo "ok: CA7 High-Speed 44100 sizes"

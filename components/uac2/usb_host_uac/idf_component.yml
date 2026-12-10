@@ -15,7 +15,7 @@ files:
 issues: https://github.com/espressif/esp-usb/issues
 repository: git://github.com/espressif/esp-usb.git
 repository_info:
-  commit_sha: 6d24137e14a4f6c8138662a7a074be16a899c2c6
+  commit_sha: 5cd0f7b81ba14b6219db26b36643be2139d88c3a
   path: host/class/uac/usb_host_uac
 targets:
 - esp32s2
@@ -25,4 +25,4 @@ targets:
 - esp32h4
 - linux
 url: https://github.com/espressif/esp-usb/tree/master/host/class/uac/usb_host_uac
-version: 1.5.0
+version: 1.5.1

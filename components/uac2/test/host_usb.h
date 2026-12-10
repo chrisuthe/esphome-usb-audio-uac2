@@ -53,8 +53,11 @@ static uint32_t g_dev_clock_hz[256];
 static int g_dev_clock_settle_reads;
 static int g_dev_clock_unsettled;
 // One mark per clock or interface request, for tests of their order: G read rate, S set rate, v validity read that
-// says "not valid", V one that says "valid", I0/I1/... SET_INTERFACE with that alternate setting
+// says "not valid", V one that says "valid", I0/I1/... SET_INTERFACE with that alternate setting, x one the device
+// stalled
 static char g_requests[512];
+// How many SET_INTERFACE requests for a streaming alternate setting the device still stalls
+static int g_stall_set_interface;
 
 static void note_request(const char *mark)
 {
@@ -116,6 +119,13 @@ esp_err_t usb_host_transfer_submit_control(usb_host_client_handle_t client_hdl, 
             g_dev_clock_unsettled = g_dev_clock_settle_reads;
             note_request("S");
         } else if (setup->bmRequestType == 0x01 && setup->bRequest == 0x0B) {
+            if (setup->wValue != 0 && g_stall_set_interface > 0) {
+                g_stall_set_interface--;
+                note_request("x");
+                transfer->status = USB_TRANSFER_STATUS_STALL;
+                transfer->callback(transfer);
+                return ESP_OK;
+            }
             const char mark[3] = {'I', (char)('0' + setup->wValue % 10), 0};
             note_request(mark);
         }

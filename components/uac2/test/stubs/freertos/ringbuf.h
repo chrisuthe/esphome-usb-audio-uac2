@@ -8,8 +8,8 @@ static size_t g_ring_capacity = SIZE_MAX;
 static uint8_t g_ring_zeros[65536];
 // A recording test sets this to see the bytes the driver stores, in the order it stores them
 static void (*g_ring_on_send)(const uint8_t *data, size_t size);
-static inline RingbufHandle_t xRingbufferCreate(size_t s, RingbufferType_t t) { return (void *)1; }
-static inline void vRingbufferDelete(RingbufHandle_t r) {}
+static inline RingbufHandle_t xRingbufferCreateWithCaps(size_t s, RingbufferType_t t, UBaseType_t caps) { return (void *)1; }
+static inline void vRingbufferDeleteWithCaps(RingbufHandle_t r) {}
 static inline BaseType_t xRingbufferSend(RingbufHandle_t r, const void *d, size_t s, TickType_t t)
 {
     if (s > g_ring_capacity - g_ring_fill) {

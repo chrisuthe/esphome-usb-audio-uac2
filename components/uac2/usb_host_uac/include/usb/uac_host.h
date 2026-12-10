@@ -151,7 +151,12 @@ typedef struct {
  */
 typedef struct {
     bool create_background_task;            /*!< When set to true, background task handling USB events is created.
-                                             Otherwise user has to periodically call uac_host_handle_events(). */
+                                                 Otherwise, the application drives events with
+                                                 uac_host_handle_events() in per-client mode, or with
+                                                 usb_host_common_clients_handle_events() when
+                                                 CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS is enabled.
+                                                 In all-clients mode, install, common event handling, and
+                                                 uninstall must run in the same task/context. */
     size_t task_priority;                   /*!< Task priority of the created background task. */
     size_t stack_size;                      /*!< Stack size of the created background task. */
     BaseType_t core_id;                     /*!< Core affinity of the created background task, or tskNO_AFFINITY. */
@@ -169,6 +174,9 @@ typedef struct {
     uint32_t buffer_threshold;                          /*!< Audio buffer threshold */
     uac_host_device_event_cb_t callback;                /*!< Callback invoked when UAC device event occurs */
     void *callback_arg;                                 /*!< User provided argument passed to callback */
+    uint32_t buffer_heap_caps;                          /*!< Memory capabilities for the audio buffer, passed to heap_caps_malloc().
+                                                             Set to 0 for MALLOC_CAP_DEFAULT. MALLOC_CAP_8BIT is always added.
+                                                             Use MALLOC_CAP_SPIRAM for large buffers when internal RAM is scarce. */
 } uac_host_device_config_t;
 
 /**
@@ -326,15 +334,16 @@ esp_err_t uac_host_printf_device_param(uac_host_device_handle_t uac_dev_handle);
 /**
  * @brief Handle USB Host events for the UAC driver.
  *
- * If uac_host_install() is called with `create_background_task = false`, the
- * application must call this function periodically to dispatch USB Host events.
- * Do not call this function when `create_background_task = true`.
+ * Use this function only in per-client mode when
+ * `create_background_task = false`.
+ * If `CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS` is enabled, use
+ * `usb_host_common_clients_handle_events()` instead.
  *
  * @param[in] timeout Timeout in ticks. Use pdMS_TO_TICKS() to convert from milliseconds.
  *
  * @return
  *      - ESP_OK on success
- *      - ESP_ERR_INVALID_STATE if the UAC driver is not installed
+ *      - ESP_ERR_INVALID_STATE if the UAC driver is not installed or global all-clients handling is enabled
  *      - ESP_FAIL if event handling is finished and the function should no longer be called
  *      - Other error codes returned by usb_host_client_handle_events()
  */
