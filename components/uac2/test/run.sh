@@ -205,6 +205,16 @@ for rate in 44100 48000; do
   echo "ok: CA7 capture at High Speed, $rate Hz ($(grep 'capture:' /tmp/ca7_capture_$rate.txt | sed 's/^ *capture: //'))"
 done
 
+# The choice of output and alternate setting, on hand-written settings and on saved descriptors
+gcc $FLAGS -DPATCHED -I../usb_host_uac -c choice_desc.c -o /tmp/choice_desc.o 2> /tmp/choice_desc.warn \
+  || { cat /tmp/choice_desc.warn; exit 1; }
+gcc $FLAGS -c "$USB/src/usb_helpers.c" -o /tmp/usb_helpers.o 2> /tmp/usb_helpers.warn || { cat /tmp/usb_helpers.warn; exit 1; }
+g++ -std=gnu++20 -Wall -Istubs -I"$USB/include" -I../usb_host_uac/include -I../../usb_audio -I. test_choice.cpp \
+  /tmp/choice_desc.o /tmp/usb_helpers.o -lm -o /tmp/test_choice 2> /tmp/test_choice.warn || { cat /tmp/test_choice.warn; exit 1; }
+capture /tmp/choice.txt /tmp/test_choice
+expect /tmp/choice.txt "PASS"
+echo "ok: choice of output and alternate setting ($(grep -c '^ok:' /tmp/choice.txt) checks)"
+
 # The counting in ESPHome's speaker (the local usb_audio copy), against a model of the driver
 mkdir -p /tmp/inc/esphome/components
 ln -sfn "$(cd ../../usb_audio && pwd)" /tmp/inc/esphome/components/usb_audio
