@@ -218,6 +218,13 @@ echo "ok: UAC 1.0 descriptors too short for a field are not read past their end"
 bad no_endpoint full "$SPEAKER_OFF"
 bad mixed_direction high "interface 3: speaker, 8 alternate setting(s)" "alt 8: format 0, 0 ch,"
 echo "ok: a setting without a data endpoint in its interface's direction cannot be streamed"
+# The StarTech with speaker setting 3 tagged AC-3: that setting cannot be streamed, and the others parse as before
+bad startech_ac3 "full 48000 16 2" "interface 1: speaker, 5 alternate setting(s)" "alt 3: format 0, 0 ch,"
+but_alt3() { tail -n +2 "$1" | grep -v "Interface 1->3, format tag" | sed '/alt 3:/,+1d'; }
+but_alt3 expected/startech_full_48000.txt > /tmp/startech_but_alt3.txt
+but_alt3 /tmp/bad_startech_ac3.txt | diff /tmp/startech_but_alt3.txt - > /dev/null \
+  || { echo "FAIL: startech_ac3 differs from startech_full_48000 outside setting 3"; exit 1; }
+echo "ok: an encoded setting beside PCM settings"
 
 # The driver's playback totals must match what it really took, with and without feedback, at both speeds
 progress() { # TEXT ARGS...
@@ -298,6 +305,13 @@ done
 # Recording transfers keep the endpoint's packet size: 24 packets of 28 bytes
 expect /tmp/ca7_capture_48000.txt "transfers: 6 of 24 packets, 672 bytes each"
 echo "ok: CA7 capture transfers allocated for the endpoint's packets"
+# Started as the hub starts a recording, by naming the setting the format match picks
+capture /tmp/ca7_capture_alt.txt /tmp/capture_new descriptors/0bda_4f25.bin high 48000 16 2 1
+expect /tmp/ca7_capture_alt.txt "interface 1 alt 1:" "transfers: 6 of 24 packets, 672 bytes each" "PASS"
+capture /tmp/mic1_alt.txt /tmp/capture_new descriptors/046d_085b.bin full 16000 16 2 1
+diff /tmp/mic1_new.txt /tmp/mic1_alt.txt > /dev/null \
+  || { echo "FAIL: the webcam's microphone started by its setting differs from the run started by its format"; exit 1; }
+echo "ok: capture started by a named setting"
 
 # The choice of output and alternate setting, on hand-written settings and on saved descriptors
 gcc $FLAGS -DPATCHED -I../usb_host_uac -c choice_desc.c -o /tmp/choice_desc.o 2> /tmp/choice_desc.warn \
@@ -355,6 +369,16 @@ echo "ok: minimal.yaml has the output select"
 grep -A1 '^text_sensor:' /tmp/minimal_config.txt | grep -q -F "platform: usb_audio" \
   || { echo "FAIL: minimal.yaml's configuration has no usb_audio text sensor"; exit 1; }
 echo "ok: minimal.yaml has the output text sensor"
+# A configuration written for main must still load: speaker_interface under uac2, and the format on the speaker
+sed -e 's|^uac2:$|&\n  speaker_interface: 4|' -e 's|path: components|path: /config/components|' \
+  -e '/^speaker:$/,/platform: usb_audio/s|^  - platform: usb_audio$|&\n    sample_rate: 48000\n    bits_per_sample: 16bit\n    num_channels: 2|' \
+  /config/minimal.yaml > /tmp/main_shaped.yaml
+grep -q '^  speaker_interface: 4$' /tmp/main_shaped.yaml && [ "$(grep -c '^    num_channels: 2$' /tmp/main_shaped.yaml)" = 2 ] \
+  || { echo "FAIL: could not add the lines of main to minimal.yaml"; exit 1; }
+esphome config /tmp/main_shaped.yaml > /tmp/main_shaped.txt 2>&1 \
+  || { tail -5 /tmp/main_shaped.txt; echo "FAIL: a configuration written for main is not valid"; exit 1; }
+expect /tmp/main_shaped.txt "speaker_interface: 4"
+echo "ok: a configuration written for main is valid"
 
 # STOCK=1 also runs the speaker tests against ESPHome's unchanged usb_audio in this image and prints what it does.
 # It is not part of the result: 2026.11.0b4's speaker fails the volume change test.

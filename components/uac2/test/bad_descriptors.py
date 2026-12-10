@@ -1,4 +1,4 @@
-"""Write configuration descriptors that are broken on purpose, for run.sh, into OUTDIR.
+"""Write configuration descriptors that are broken or changed on purpose, for run.sh, into OUTDIR.
 
 Each is made from a saved one in descriptors/ by the edits named in its comment. The configuration descriptor's
 wTotalLength is always set to the file size.
@@ -257,6 +257,11 @@ def main():
     first, last = interface(d, 2, 1), interface(d, 3, 0)
     d = d[:first] + [x for x in d[first:last] if x[1] not in (0x05, 0x25)] + d[last:]
     write(out, "no_endpoint", d)
+
+    # Not broken: the StarTech's speaker setting 3 (4 channels) with format tag 0x2001 (AC-3), beside its PCM settings
+    d = load("0d8c_0102")
+    d[where(d, 0x24, 0x01, after=interface(d, 1, 3))][5:7] = (0x2001).to_bytes(2, "little")
+    write(out, "startech_ac3", d)
 
 
 main()

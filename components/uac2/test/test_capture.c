@@ -1,7 +1,9 @@
 // Records through the UAC host driver the way ESPHome's microphone does: starts a capture interface, fills the IN
 // transfers the driver submits the way a device does, and reads the audio back out of the driver's buffer. The USB
 // host library and FreeRTOS are replaced by stubs.
-// Usage: test_capture DESCRIPTOR.bin full|high RATE BITS CHANNELS
+// Usage: test_capture DESCRIPTOR.bin full|high RATE BITS CHANNELS [ALT]
+// With ALT the stream is started as ESPHome's hub starts it: by naming that setting and the rate, with no channels or
+// bits.
 // Built once against the original driver, which only knows UAC 1.0 at Full Speed, and once (-DPATCHED) against the
 // UAC 2.0 copy.
 // The device runs on its own clock: 0.05 % fast for the first half and 0.05 % slow for the second, so now and then a
@@ -143,7 +145,7 @@ static uint32_t stream_read(void)
 }
 
 // Starts the first capture interface that accepts the format, set up the way ESPHome's hub opens one
-static uac_iface_t *start_microphone(uac_device_t *uac_device, uint32_t rate, uint8_t bits, uint8_t channels)
+static uac_iface_t *start_microphone(uac_device_t *uac_device, uint32_t rate, uint8_t bits, uint8_t channels, uint8_t alt_setting)
 {
     esp_err_t err = ESP_ERR_NOT_FOUND;
     int offset = 0;
@@ -162,7 +164,12 @@ static uac_iface_t *start_microphone(uac_device_t *uac_device, uint32_t rate, ui
         iface->ringbuf_size = BUFFER_BYTES;
         iface->ringbuf_threshold = BUFFER_BYTES / 4;  // the driver's default
         iface->user_cb = on_event;
-        const uac_host_stream_config_t stream_config = {.channels = channels, .bit_resolution = bits, .sample_freq = rate};
+        uac_host_stream_config_t stream_config = {.channels = channels, .bit_resolution = bits, .sample_freq = rate};
+#ifdef PATCHED
+        if (alt_setting != 0) {
+            stream_config = (uac_host_stream_config_t){.sample_freq = rate, .alt_setting = alt_setting};
+        }
+#endif
         err = uac_host_device_start(iface, &stream_config);
         if (err == ESP_OK) {
             const uac_iface_alt_t *alt = &iface->iface_alt[iface->cur_alt];
@@ -180,7 +187,7 @@ static uac_iface_t *start_microphone(uac_device_t *uac_device, uint32_t rate, ui
 int main(int argc, char **argv)
 {
     if (argc < 6) {
-        printf("usage: test_capture DESCRIPTOR.bin full|high RATE BITS CHANNELS\n");
+        printf("usage: test_capture DESCRIPTOR.bin full|high RATE BITS CHANNELS [ALT]\n");
         return 2;
     }
     static uint8_t raw[8192];
@@ -204,7 +211,7 @@ int main(int argc, char **argv)
         return 1;
     }
     g_ring_on_send = on_ring_send;
-    g_iface = start_microphone(uac_device, rate, atoi(argv[4]), atoi(argv[5]));
+    g_iface = start_microphone(uac_device, rate, atoi(argv[4]), atoi(argv[5]), argc > 6 ? atoi(argv[6]) : 0);
 
     // What the stream start must have put on the bus: every transfer, each spanning the same time at any packet rate
     const uac_iface_alt_t *alt = &g_iface->iface_alt[g_iface->cur_alt];

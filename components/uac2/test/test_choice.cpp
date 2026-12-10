@@ -222,6 +222,8 @@ static void test_descriptors() {
     fail("the StarTech's interface 2 is not a capture interface");
   check("startech: capture 48000 Hz", choose_alt(capture->alts, capture->info.iface_alt_num, 48000, 16, 2, 0), 1);
   desc_case("a1 with an encoded setting: no output", "descriptors/0cd4_102e_ac3_tag.bin", false, {}, -1, 0);
+  // Written by bad_descriptors.py before run.sh runs this
+  desc_case("startech with an encoded setting 3: automatic", "/tmp/bad/startech_ac3.bin", false, {}, 1, 2, 2, 2);
 }
 
 static void test_offers() {
