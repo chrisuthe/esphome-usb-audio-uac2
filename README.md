@@ -44,10 +44,19 @@ The aim is for this repository to become unnecessary: its parts are being offere
   showed `Speakers`, the text sensor `interface 3 (speakers)`, and it was heard playing on that output. When the CA7
   was unplugged, the text sensor showed `none`. No other device with several outputs has been run with the
   selector, and Line out and Digital out have not been chosen on a device that has them.
-- **Not run on hardware:** the ESP32-P4, Full-Speed ports (ESP32-S2, ESP32-S3), ESP-IDF 5.x, devices behind a hub,
-  and the formats listed as untested under [Formats tested](#formats-tested).
-  [minimal.yaml](examples/minimal.yaml) compiles for the ESP32-P4 and the ESP32-S3 with ESP-IDF 5.5.6, which is all
-  that is known about them. A device that refuses a rate change has only run in the offline tests. So have recording
+- **Reported by another user, not run here:** an ESP32-S3 (Full-Speed port) and an ESP32-S31, with ESPHome
+  2026.11.3, ESP-IDF 6.1.0 and both components from `main`. The driver ran as UAC 2.0 on the S31 (the rate set on
+  the clock) and as UAC 1.0 on the S3 (the rate set on the endpoint), and volume and mute worked on both. On the S3
+  the 24- and 32-bit settings did not start; the log line quoted was `EP MPS (582) exceeds supported limit (448)`.
+  The hub went on to the 16-bit setting, which played. With `CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT` set, the
+  24-bit setting started (see [The USB FIFO on Full-Speed chips](#the-usb-fifo-on-full-speed-chips)). The log also
+  had about ten `skipped packets 0 to 0 of a transfer of 3` a minute (see [Known issues](#known-issues)). The
+  device and the length of the runs were not given.
+- **Not run on hardware:** the ESP32-P4, Full-Speed ports (ESP32-S2, ESP32-S3; for the S3 there is only the report
+  above), UAC 2.0 on a Full-Speed port, ESP-IDF 5.x, devices behind a hub, and the formats listed as untested under
+  [Formats tested](#formats-tested). [minimal.yaml](examples/minimal.yaml) compiles for the ESP32-P4 and the
+  ESP32-S3 with ESP-IDF 5.5.6; with that report for the S3, this is all that is known about them. A device that
+  refuses a rate change has only run in the offline tests. So have recording
   through a device that needs conversion (the microphone's nearest setting and its conversion), a device that plays
   mono only, and the ASUS/Realtek card whose descriptor is in the tests. Recording has not been run on hardware since
   the microphone began to take the nearest setting, start it by naming it and convert from it; the recording runs
@@ -349,8 +358,9 @@ these changes:
 - On the chips with a High-Speed port (ESP32-P4, ESP32-S31) it selects the USB FIFO split that favours playback
   (`CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT`). A UAC 2.0 playback endpoint is sized for the device's fastest
   sample rate and can exceed the 512 bytes the default split gives it. A split set in the configuration's own
-  `sdkconfig_options` is left alone. On Full-Speed chips ESPHome's `usb_host` already sizes the FIFO for the audio
-  streams.
+  `sdkconfig_options` is left alone. On Full-Speed chips ESPHome's `usb_host` sizes the FIFO from the configured
+  formats, and `uac2` leaves that alone (see
+  [The USB FIFO on Full-Speed chips](#the-usb-fifo-on-full-speed-chips)).
 
 Recording goes through the original driver's receive path. What is new for it is the descriptor parsing, the named
 setting and the sample rate request above.
@@ -386,12 +396,57 @@ Until it is, the driver copy places the handler's code in RAM with its own linke
 High-Speed port on such a build (ESP32-P4) is untested and may lose packets.
 [check_ram.sh](components/uac2/test/check_ram.sh) reads a build's symbol table and says where the code ended up.
 
+### The USB FIFO on Full-Speed chips
+
+The ESP32-S2 and ESP32-S3 have 800 bytes of USB FIFO for everything: received packets, control and bulk packets
+out, and periodic packets out, which is where playback goes. The USB host library refuses an endpoint whose largest
+packet (`wMaxPacketSize`) is more than its share, whatever the stream would send, and a device sizes each setting's
+endpoint for its fastest rate: 388 bytes for 16-bit stereo and 582 for 24-bit stereo when the setting goes up to
+96 kHz. ESPHome's `usb_host` sets the shares from the configured formats. What is left over goes to playback, or
+half each to playback and recording when a `microphone` is configured too:
+
+| Configured | Playback packets up to | Recording packets up to |
+| --- | --- | --- |
+| Speaker only (48 kHz, 16-bit, stereo or larger) | 600 bytes | 128 bytes |
+| Speaker (48 kHz, 16-bit, stereo) and microphone (48 kHz, 16-bit, mono) | 400 bytes | 328 bytes |
+| Speaker (48 kHz, 16-bit, stereo) and microphone (48 kHz, 16-bit, stereo) | 364 bytes | 364 bytes |
+| Speaker (48 kHz, 24-bit, stereo) and microphone (48 kHz, 16-bit, mono) | 448 bytes | 280 bytes |
+| `CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT` in `sdkconfig_options` | 600 bytes | 128 bytes |
+
+A setting that does not fit logs `EP MPS (582) exceeds supported limit (448)` and does not start. The hub drops it
+and takes the next one that starts, as in the report under [Status](#status). To give playback the room instead,
+set the option yourself:
+
+```yaml
+esp32:
+  framework:
+    sdkconfig_options:
+      CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT: "y"
+```
+
+`uac2` does not set it on these chips, because it leaves 128 bytes for a recording packet. That is enough for
+48 kHz, 16-bit mono (98 bytes), and `usb_host` rejects a configuration whose microphone needs more, such as 48 kHz
+stereo (196 bytes). A 582-byte playback endpoint and 196-byte recording packets do not fit in 800 bytes together.
+
+By these numbers, with the stereo microphone of the block under [Use](#use) a 16-bit setting that goes up to
+96 kHz (388 bytes) does not fit in the 364, and a device with no smaller setting stays silent. That has not been
+tried on hardware.
+
+The numbers follow from ESPHome 2026.11.0b4's `usb_host` and ESP-IDF 6.1.0. Only the 448 has been seen on
+hardware, in the report.
+
 ## Known issues
 
 - **Playback can stop for good.** The USB host controller stops sending in the middle of a stream, and nothing gets
   through to the device until the board is restarted. With the Modi+ this happened about every 75 minutes of music on
   average, sometimes after a few minutes; with the CA7 once in more than 15 hours. The cause is not known, and the
   RAM placement above does not remove it.
+- **Skipped packets were reported from a build with the RAM placement.** With ESP-IDF 6.1.0, another user's log had
+  about ten `Playback: skipped packets 0 to 0 of a transfer of 3` a minute, with no failed packet and no transfer
+  that waited, and nothing of it was heard in music. Whether that was on their ESP32-S3 or their ESP32-S31 was not
+  said, and [check_ram.sh](components/uac2/test/check_ram.sh) has not been run on that build. By the reasoning
+  above, at Full Speed the handler has a 1 ms frame where High Speed leaves it 125 µs, so there the RAM placement
+  would not be what decides it. The cause is not known.
 - **Converting 48 kHz to 44.1 kHz on the board loses sync.** With a `resampler` speaker converting the rate in front
   of the USB speaker, Sendspin lost sync every 10 to 70 seconds, each time about 80 to 90 ms off. With the server
   delivering 44.1 kHz and no `resampler` speaker there was no loss. Where in the resampler path it arises is not
