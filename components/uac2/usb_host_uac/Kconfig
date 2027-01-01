@@ -25,6 +25,19 @@ menu "USB Host UAC"
             its first packet (espressif/esp-usb issue 654). This places hcd_dwc.c of the USB host library and
             usb_dwc_hal.c of ESP-IDF in RAM, about 11 KB. Turn it off to measure the stock placement, or once both
             are fixed upstream.
+    config UAC_FS_CAP_EP_MPS
+        bool "Full-Speed: claim stream endpoints at the size the stream's rate needs"
+        default y
+        help
+            Many adapters declare the max packet size of every streaming
+            setting for their fastest rate (96 kHz: 388-600 bytes). On a
+            Full-Speed host with a small USB FIFO (ESP32-S3) the host
+            controller refuses such a pipe (EP MPS exceeds supported limit),
+            so a 24-bit setting or a microphone does not start. With this
+            option the endpoint is claimed at one frame over the rounded-up
+            nominal count for the started rate (48 kHz 24-bit stereo:
+            294 bytes). High-Speed endpoints are left as declared.
+
     config UAC_NUM_ISOC_URBS
         int "Number of UAC ISOC URBs"
         default 3

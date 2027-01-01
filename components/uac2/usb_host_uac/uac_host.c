@@ -67,6 +67,62 @@ DEFINE_CRIT_SECTION_LOCK_STATIC(uac_lock);
 
 #define UAC_GOTO_ON_ERROR(exp, msg) ESP_GOTO_ON_ERROR(exp, fail, TAG, msg)
 
+#if CONFIG_UAC_FS_CAP_EP_MPS
+// Recording endpoints whose descriptor was lowered (see uac_host_device_start()) keep it lowered, since every IN
+// transfer is checked against it. Their declared size is kept here, so opening the device again reads it, and is put
+// back when the device goes.
+#define UAC_CAPPED_MAX 8
+static struct {
+    usb_device_handle_t dev;
+    uint8_t ep_addr;
+    uint16_t mps;
+} s_capped[UAC_CAPPED_MAX];
+static portMUX_TYPE s_capped_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static uint16_t capped_declared(usb_device_handle_t dev, uint8_t ep_addr, uint16_t current)
+{
+    uint16_t mps = current;
+    portENTER_CRITICAL(&s_capped_lock);
+    for (int i = 0; i < UAC_CAPPED_MAX; i++) {
+        if (s_capped[i].dev == dev && s_capped[i].ep_addr == ep_addr) {
+            mps = s_capped[i].mps;
+        }
+    }
+    portEXIT_CRITICAL(&s_capped_lock);
+    return mps;
+}
+
+static bool capped_remember(usb_device_handle_t dev, uint8_t ep_addr, uint16_t mps)
+{
+    bool kept = false;
+    portENTER_CRITICAL(&s_capped_lock);
+    for (int i = 0; i < UAC_CAPPED_MAX && !kept; i++) {
+        kept = s_capped[i].dev == dev && s_capped[i].ep_addr == ep_addr;
+    }
+    for (int i = 0; i < UAC_CAPPED_MAX && !kept; i++) {
+        if (!s_capped[i].dev) {
+            s_capped[i].dev = dev;
+            s_capped[i].ep_addr = ep_addr;
+            s_capped[i].mps = mps;
+            kept = true;
+        }
+    }
+    portEXIT_CRITICAL(&s_capped_lock);
+    return kept;
+}
+
+static void capped_forget(usb_device_handle_t dev)
+{
+    portENTER_CRITICAL(&s_capped_lock);
+    for (int i = 0; i < UAC_CAPPED_MAX; i++) {
+        if (s_capped[i].dev == dev) {
+            s_capped[i].dev = NULL;
+        }
+    }
+    portEXIT_CRITICAL(&s_capped_lock);
+}
+#endif
+
 #define UAC_GOTO_ON_FALSE(exp, err, msg) ESP_GOTO_ON_FALSE((exp), err, fail, TAG, msg)
 
 #define UAC_RESUME_CTRL_RETRIES        3
@@ -182,6 +238,7 @@ typedef struct uac_interface_alt {
     uint8_t alt_idx;                           /*!< audio stream alternate setting number */
     uint8_t ep_addr;                           /*!< audio stream endpoint number */
     uint16_t ep_mps;                           /*!< audio stream endpoint max size */
+    uint16_t ep_mps_desc;                      /*!< ep_mps as the descriptor declared it (CONFIG_UAC_FS_CAP_EP_MPS lowers ep_mps) */
     uint8_t ep_attr;                           /*!< audio stream endpoint attributes */
     uint8_t interval;                          /*!< audio stream endpoint interval */
     uint8_t connected_terminal;                /*!< connected terminal ID */
@@ -1191,6 +1248,13 @@ static esp_err_t uac_host_interface_add(uac_device_t *uac_device, uint8_t iface_
                 }
                 iface_alt->ep_addr = ep_desc->bEndpointAddress;
                 iface_alt->ep_mps = ep_desc->wMaxPacketSize;
+#if CONFIG_UAC_FS_CAP_EP_MPS
+                iface_alt->ep_mps_desc = capped_declared(uac_device->dev_hdl, ep_desc->bEndpointAddress,
+                                                         ep_desc->wMaxPacketSize);
+                iface_alt->ep_mps = iface_alt->ep_mps_desc;
+#else
+                iface_alt->ep_mps_desc = ep_desc->wMaxPacketSize;
+#endif
                 iface_alt->ep_attr = ep_desc->bmAttributes;
 #if !CONFIG_IDF_TARGET_LINUX
                 if (dev_info_local.speed == USB_SPEED_FULL && ep_desc->bInterval != 1) {
@@ -1502,6 +1566,9 @@ static esp_err_t uac_host_interface_shutdown(uac_host_device_handle_t uac_dev_ha
  */
 static esp_err_t _uac_host_device_disconnected(usb_device_handle_t dev_hdl)
 {
+#if CONFIG_UAC_FS_CAP_EP_MPS
+    capped_forget(dev_hdl);  // the host library frees its descriptor copy with the device
+#endif
     uac_device_t *uac_device = get_uac_device_by_handle(dev_hdl);
     // Device should be in the list
     assert(uac_device);
@@ -3391,6 +3458,45 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
     // For non-integer rates (e.g. 44100 Hz), alternate between floor and ceil frame counts.
     const uint32_t frame_size = (uint32_t)iface->iface_alt[iface->cur_alt].dev_alt_param.channels * stream_subframe_size;
     const uint32_t sample_rate = iface->iface_alt[iface->cur_alt].cur_sampling_freq;
+#if CONFIG_UAC_FS_CAP_EP_MPS
+    // Full-Speed host with a small USB FIFO (ESP32-S3: 800 bytes for all endpoints): many adapters declare packets
+    // sized for their highest rate (96 kHz: 388-600 bytes) in every setting, and the host controller refuses a pipe
+    // larger than its FIFO share. For the claim below, the endpoint's descriptor says what this rate needs: one frame
+    // over the rounded-up nominal count, the size ESPHome's usb_audio reserves FIFO for. Playback sends no more than
+    // that, and at this rate a device sends no more either. A playback endpoint gets its declared size back right
+    // after the claim (the pipe keeps its own copy); a recording one keeps the lowered size while the device is there,
+    // as IN transfers are checked against it, and its declared size is kept in s_capped.
+    usb_ep_desc_t *capped_ep = NULL;
+    bool capped_restore = false;
+    {
+        uac_iface_alt_t *alt = &iface->iface_alt[iface->cur_alt];
+        const uint32_t need = ((sample_rate + 999) / 1000 + 1) * frame_size;
+        const uint16_t size = (!is_high_speed && need < alt->ep_mps_desc) ? (uint16_t)need : alt->ep_mps_desc;
+        const usb_config_desc_t *cfg = NULL;
+        int offset = 0;
+        if (usb_host_get_active_config_descriptor(iface->parent->dev_hdl, &cfg) == ESP_OK && cfg) {
+            // The host library's copy of the configuration descriptor, which the claim reads the size from
+            capped_ep = (usb_ep_desc_t *)usb_parse_endpoint_descriptor_by_address(cfg, iface->dev_info.iface_num,
+                                                                                  alt->alt_idx, alt->ep_addr, &offset);
+        }
+        const bool is_in = alt->ep_addr & USB_B_ENDPOINT_ADDRESS_EP_DIR_MASK;
+        if (capped_ep && size != alt->ep_mps_desc && is_in &&
+            !capped_remember(iface->parent->dev_hdl, alt->ep_addr, alt->ep_mps_desc)) {
+            capped_ep = NULL;  // no room to keep its declared size: leave it as it is
+        }
+        if (capped_ep) {
+            capped_ep->wMaxPacketSize = size;  // or the declared size again, for a rate that needs it all
+            capped_restore = !is_in && size != alt->ep_mps_desc;
+            alt->ep_mps = size;
+            if (size != alt->ep_mps_desc) {
+                ESP_LOGI(TAG, "EP 0x%02X: max packet %u lowered to %u bytes for %" PRIu32 " Hz", alt->ep_addr,
+                         alt->ep_mps_desc, size, sample_rate);
+            }
+        } else {
+            alt->ep_mps = alt->ep_mps_desc;
+        }
+    }
+#endif
     iface->packet_frame_size = frame_size;
     iface->packet_size = (sample_rate / iface->packets_per_sec) * frame_size;
     iface->packet_size_frac = sample_rate % iface->packets_per_sec;
@@ -3413,7 +3519,15 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
     iface->packet_size_max = (uint32_t)MIN(max_frames, iface_alt->ep_mps / frame_size) * frame_size;
 
     // Claim Interface and prepare transfer
+#if CONFIG_UAC_FS_CAP_EP_MPS
+    ret = uac_host_interface_claim_and_prepare_transfer(iface);
+    if (capped_restore) {
+        capped_ep->wMaxPacketSize = iface->iface_alt[iface->cur_alt].ep_mps_desc;  // the pipe keeps its own copy
+    }
+    UAC_GOTO_ON_ERROR(ret, "Unable to claim Interface");
+#else
     UAC_GOTO_ON_ERROR(uac_host_interface_claim_and_prepare_transfer(iface), "Unable to claim Interface");
+#endif
     iface_claimed = true;
     iface->flags |= stream_config->flags;
 
